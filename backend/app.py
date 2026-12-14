@@ -1,0 +1,366 @@
+"""FastAPI application + WebSocket live telemetry hub bound strictly to 127.0.0.1:4109."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from backend.config import FRONTEND_DIST_DIR, MEDIA_CACHE_DIR, ensure_data_dirs, resolve_printer_credentials
+from backend.protocol.camera_service import CameraService
+from backend.protocol.commands import SafetyInterlockError
+from backend.protocol.ftps_client import upload_file_ftps
+from backend.protocol.hms_decoder import HMSDecoder
+from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
+from backend.protocol.mqtt_manager import CommandBlockedError, MqttManager
+from backend.storage import HubStorage
+from backend.studio_bridge import StudioBridge
+
+
+class PrinterCreateRequest(BaseModel):
+    id: str = Field(min_length=2, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    model: str = Field(default="H3C", min_length=2, max_length=20)
+    ip: str = Field(min_length=7, max_length=64)
+    serial: str = Field(default="")
+    cred_source: str = Field(default="custom")
+    access_code: str = Field(default="")
+    enabled: bool = Field(default=True)
+
+
+class CommandRequest(BaseModel):
+    action: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    dry_run: bool = Field(default=False)
+
+
+class ManualSpoolRequest(BaseModel):
+    ams_id: str = Field(default="32")
+    ui_slot: int = Field(ge=1, le=9)
+    remain_g: int = Field(ge=0, le=5000)
+    total_g: int = Field(default=1000, ge=100, le=5000)
+    color_hex: str | None = None
+    material: str | None = None
+    note: str | None = None
+
+
+class PrintStudioPlateRequest(BaseModel):
+    product_id: str = Field(default="nodestack-service-pack-v19")
+    variant_id: str
+    plate_index: int = Field(ge=1, le=64)
+    ams_mapping: list[int] = Field(default_factory=lambda: [0])
+    bed_leveling: bool = True
+    flow_cali: bool = True
+    timelapse: bool = True
+    use_ams: bool = True
+    bed_clear_confirmed: bool = False
+    dry_run: bool = False
+
+
+def create_app(
+    storage: HubStorage | None = None,
+    mqtt_manager: MqttManager | None = None,
+    studio_bridge: StudioBridge | None = None,
+    enable_mqtt_startup: bool = True,
+) -> FastAPI:
+    ensure_data_dirs()
+    store = storage or HubStorage()
+    hms = HMSDecoder()
+    manager = mqtt_manager or MqttManager(store, hms_decoder=hms)
+    camera = CameraService()
+    studio = studio_bridge or StudioBridge()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        manager.attach_loop(asyncio.get_running_loop())
+        if enable_mqtt_startup:
+            manager.start_all()
+        yield
+        if enable_mqtt_startup:
+            manager.stop_all()
+
+    app = FastAPI(title="Bambu Hub", version="1.0.0", lifespan=lifespan)
+
+    def _require_printer_record(printer_id: str, include_secrets: bool = False) -> dict[str, Any]:
+        rec = store.get_printer(printer_id, include_secrets=include_secrets)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
+        return rec
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "service": "bambu-hub",
+            "printers_count": len(store.list_printers()),
+        }
+
+    @app.get("/api/printers")
+    def list_printers() -> dict[str, Any]:
+        return {"printers": manager.get_all_snapshots()}
+
+    @app.post("/api/printers")
+    def add_printer(body: PrinterCreateRequest) -> dict[str, Any]:
+        rec = store.upsert_printer(body.model_dump())
+        if rec.get("enabled"):
+            manager.start_printer(store.get_printer(rec["id"], include_secrets=True))
+        return {"printer": manager.get_snapshot(rec["id"]) or rec}
+
+    @app.delete("/api/printers/{printer_id}")
+    def delete_printer(printer_id: str) -> dict[str, Any]:
+        manager.remove_printer(printer_id)
+        deleted = store.delete_printer(printer_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
+        return {"ok": True}
+
+    @app.post("/api/printers/{printer_id}/refresh")
+    def refresh_printer(printer_id: str) -> dict[str, Any]:
+        _require_printer_record(printer_id)
+        snap = manager.refresh_printer(printer_id)
+        return {"printer": snap}
+
+    @app.get("/api/printers/{printer_id}/state")
+    def get_printer_state(printer_id: str) -> dict[str, Any]:
+        snap = manager.get_snapshot(printer_id)
+        if snap is None:
+            raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
+        return {"printer": snap}
+
+    @app.get("/api/printers/{printer_id}/history")
+    def get_printer_history(printer_id: str, hours: float = Query(6.0, ge=0.1, le=168.0)) -> dict[str, Any]:
+        _require_printer_record(printer_id)
+        return {"printer_id": printer_id, "samples": store.get_history(printer_id, hours=hours)}
+
+    @app.post("/api/printers/{printer_id}/command")
+    def run_command(printer_id: str, body: CommandRequest) -> Any:
+        try:
+            return manager.execute_command(
+                printer_id, body.action, body.params, dry_run=body.dry_run
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SafetyInterlockError as exc:
+            raise HTTPException(status_code=422, detail={"error": "safety_interlock", "message": str(exc)}) from exc
+        except CommandBlockedError as exc:
+            return JSONResponse(
+                status_code=409,
+                content={"error": exc.code, "message": str(exc), "payloads": exc.payloads},
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.get("/api/printers/{printer_id}/audit")
+    def get_audit(printer_id: str, limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
+        _require_printer_record(printer_id)
+        return {"entries": store.list_audit(printer_id=printer_id, limit=limit)}
+
+    @app.put("/api/printers/{printer_id}/spools/manual")
+    def update_manual_spool(printer_id: str, body: ManualSpoolRequest) -> dict[str, Any]:
+        _require_printer_record(printer_id)
+        updated = store.set_manual_spool(
+            printer_id=printer_id,
+            ams_id=body.ams_id,
+            ui_slot=body.ui_slot,
+            remain_g=body.remain_g,
+            total_g=body.total_g,
+            color_hex=body.color_hex,
+            material=body.material,
+            note=body.note,
+        )
+        return {"manual_spool": updated, "printer": manager.get_snapshot(printer_id)}
+
+    @app.get("/api/printers/{printer_id}/media")
+    def list_printer_media(
+        printer_id: str, media_type: str = Query("timelapse", pattern="^(timelapse|model)$")
+    ) -> dict[str, Any]:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        sn, code = resolve_printer_credentials(rec)
+        try:
+            with Tcp6000MediaClient(rec["ip"], sn, code, timeout=10.0) as client:
+                files = client.list_files(media_type=media_type)
+        except Tcp6000Error as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        cache_dir = MEDIA_CACHE_DIR / printer_id / media_type
+        for f in files:
+            cached_path = cache_dir / Path(f["name"]).name
+            f["cached"] = cached_path.is_file() and cached_path.stat().st_size > 0
+            f["stream_url"] = (
+                f"/api/printers/{printer_id}/media/file?path={f['path']}&name={f['name']}&media_type={media_type}"
+            )
+        return {"printer_id": printer_id, "media_type": media_type, "files": files}
+
+    @app.get("/api/printers/{printer_id}/media/file")
+    def download_or_stream_media(
+        printer_id: str,
+        path: str = Query(..., min_length=1),
+        name: str = Query("", max_length=255),
+        media_type: str = Query("timelapse", pattern="^(timelapse|model)$"),
+        download: bool = Query(False),
+    ) -> FileResponse:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        safe_name = Path(name or path).name
+        if not safe_name or safe_name in {".", ".."}:
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        target = (MEDIA_CACHE_DIR / printer_id / media_type / safe_name).resolve()
+        cache_root = (MEDIA_CACHE_DIR / printer_id / media_type).resolve()
+        if not str(target).startswith(str(cache_root)):
+            raise HTTPException(status_code=400, detail="Invalid path")
+
+        if not target.is_file() or target.stat().st_size == 0:
+            sn, code = resolve_printer_credentials(rec)
+            try:
+                with Tcp6000MediaClient(rec["ip"], sn, code, timeout=12.0) as client:
+                    client.download_file(path, target)
+            except Tcp6000Error as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        media_mime = "video/mp4" if safe_name.lower().endswith(".mp4") else "application/octet-stream"
+        return FileResponse(
+            path=target,
+            media_type=media_mime,
+            filename=safe_name if download else None,
+        )
+
+    @app.get("/api/printers/{printer_id}/camera/status")
+    def camera_status(printer_id: str) -> dict[str, Any]:
+        rec = _require_printer_record(printer_id)
+        snap = manager.get_snapshot(printer_id) or {}
+        return camera.get_status(rec, snap)
+
+    @app.get("/api/printers/{printer_id}/camera/snapshot")
+    def camera_snapshot(printer_id: str, source: str = Query("auto")) -> Response:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        snap = manager.get_snapshot(printer_id) or {}
+        try:
+            jpg, used_source = camera.get_snapshot_jpeg(rec, snap, source=source)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return Response(content=jpg, media_type="image/jpeg", headers={"X-Camera-Source": used_source})
+
+    @app.get("/api/printers/{printer_id}/camera/stream")
+    async def camera_stream(printer_id: str) -> StreamingResponse:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        snap = manager.get_snapshot(printer_id) or {}
+        st = camera.get_status(rec, snap)
+        if st["mode"] != "rtsp" or not st["live_available"]:
+            raise HTTPException(status_code=409, detail="RTSP live stream unavailable in current printer mode")
+        return StreamingResponse(
+            camera.stream_rtsp_mjpeg(rec),
+            media_type="multipart/x-mixed-replace; boundary=ffmpeg",
+        )
+
+    @app.get("/api/studio/catalog")
+    def studio_catalog() -> dict[str, Any]:
+        return studio.get_catalog()
+
+    @app.get("/api/studio/print-log")
+    def studio_print_log(limit: int = Query(40, ge=1, le=200)) -> dict[str, Any]:
+        return {"rows": studio.get_print_log(limit=limit)}
+
+    @app.get("/api/studio/plates")
+    def studio_plates(
+        product: str = Query("nodestack-service-pack-v19"),
+        variant: str | None = Query(None),
+        printer_id: str = Query("h3c-main"),
+    ) -> dict[str, Any]:
+        snap = manager.get_snapshot(printer_id)
+        try:
+            return studio.get_plates(product_id=product, variant_id=variant, printer_snapshot=snap)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/studio/plate-thumb")
+    def studio_plate_thumb(
+        product: str = Query("nodestack-service-pack-v19"),
+        plate: int = Query(..., ge=1),
+        variant: str | None = Query(None),
+    ) -> Response:
+        png = studio.get_plate_thumbnail(product_id=product, plate_index=plate, variant_id=variant)
+        if png is None:
+            raise HTTPException(status_code=404, detail="Plate thumbnail not found")
+        return Response(content=png, media_type="image/png")
+
+    @app.post("/api/printers/{printer_id}/print-studio-plate")
+    def print_studio_plate(printer_id: str, body: PrintStudioPlateRequest) -> Any:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        snap = manager.get_snapshot(printer_id) or {}
+        plates_data = studio.get_plates(product_id=body.product_id, variant_id=body.variant_id, printer_snapshot=snap)
+        variant = plates_data.get("selected_variant")
+        if not variant:
+            raise HTTPException(status_code=404, detail="3MF variant not found")
+        local_3mf = Path(variant["abs_path"])
+        remote_name = local_3mf.name
+
+        cmd_params = {
+            "remote_path": remote_name,
+            "plate": body.plate_index,
+            "ams_mapping": body.ams_mapping,
+            "bed_leveling": body.bed_leveling,
+            "flow_cali": body.flow_cali,
+            "timelapse": body.timelapse,
+            "use_ams": body.use_ams,
+            "subtask_name": f"{local_3mf.stem}_P{body.plate_index}",
+        }
+
+        if body.dry_run:
+            res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=True)
+            res["upload"] = {"local_path": str(local_3mf), "remote_path": remote_name, "bytes": local_3mf.stat().st_size}
+            return res
+
+        if not body.bed_clear_confirmed:
+            raise HTTPException(status_code=400, detail="bed_clear_confirmed must be true before launching a print")
+
+        if snap.get("control_mode") == "read_only_cloud":
+            # Execute guard consistently without touching FTPS
+            return run_command(printer_id, CommandRequest(action="project_file", params=cmd_params, dry_run=False))
+
+        _, code = resolve_printer_credentials(rec)
+        uploaded_bytes = upload_file_ftps(rec["ip"], code, local_3mf, f"/{remote_name}")
+        res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=False)
+        res["upload"] = {"remote_path": remote_name, "bytes": uploaded_bytes}
+        return res
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await ws.accept()
+        manager.add_ws(ws)
+        try:
+            await ws.send_json({"type": "initial_state", "printers": manager.get_all_snapshots()})
+            while True:
+                try:
+                    msg = await asyncio.wait_for(ws.receive_text(), timeout=25.0)
+                    if msg == "ping":
+                        await ws.send_text('{"type":"pong"}')
+                except asyncio.TimeoutError:
+                    await ws.send_json({"type": "heartbeat"})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            manager.remove_ws(ws)
+
+    if FRONTEND_DIST_DIR.is_dir():
+        assets_dir = FRONTEND_DIST_DIR / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/{full_path:path}")
+        def serve_spa(full_path: str) -> FileResponse:
+            if full_path.startswith("api/") or full_path == "ws":
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = FRONTEND_DIST_DIR / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(candidate)
+            return FileResponse(FRONTEND_DIST_DIR / "index.html")
+
+    return app
+
+
+app = create_app()
