@@ -8,7 +8,7 @@ from backend.protocol.parser import parse_printer_snapshot, unpack_packed_temp
 
 
 def test_parse_h3c_snapshot_capabilities_and_auth(h3c_sample_payload):
-    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.68.52", "serial": "32XC9999999999"}
+    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.1.50", "serial": "32XC9999999999"}
     manual = {("32", 3): {"remain_g": 379, "total_g": 1000, "color_hex": "#FFFFFF", "note": "Manual est"}}
     snap = parse_printer_snapshot(
         rec,
@@ -32,7 +32,7 @@ def test_parse_h3c_snapshot_capabilities_and_auth(h3c_sample_payload):
 
 
 def test_parse_h3c_ams_3h_swaptek_refill_and_fans(h3c_sample_payload):
-    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.68.52", "serial": "32XC99"}
+    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.1.50", "serial": "32XC99"}
     manual = {("32", 3): {"remain_g": 379, "total_g": 1000, "color_hex": "#FFFFFF", "note": "Post P1"}}
     snap = parse_printer_snapshot(rec, h3c_sample_payload, manual_overrides=manual, connected=True)
 
@@ -68,7 +68,7 @@ def test_packed_temp_decoding():
 
 
 def test_pla_drying_safety_interlock(h3c_sample_payload):
-    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.68.52", "serial": "32XC99"}
+    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.1.50", "serial": "32XC99"}
     # Safe when all PETG
     snap = parse_printer_snapshot(rec, h3c_sample_payload, connected=True)
     validate_drying_safety(snap, ams_id=32, temp_c=65, zone_id=1, force_override=False)
@@ -88,7 +88,7 @@ def test_pla_drying_safety_interlock(h3c_sample_payload):
 
 
 def test_command_builders(h3c_sample_payload):
-    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.68.52", "serial": "32XC99"}
+    rec = {"id": "h3c-main", "name": "H3C", "model": "H3C", "ip": "192.168.1.50", "serial": "32XC99"}
     snap = parse_printer_snapshot(rec, h3c_sample_payload, connected=True)
 
     light = build_command_payloads("chamber_light", {"on": True}, snap)

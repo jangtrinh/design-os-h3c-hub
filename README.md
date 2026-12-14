@@ -7,7 +7,7 @@ Local-first multi-printer monitoring and control hub for Bambu Lab printers (**H
 1. Clone and start the hub (bootstraps `.venv` from `requirements.txt` via `uv` or `python3 -m venv`, builds `frontend/dist` if missing, and starts Uvicorn):
 
    ```bash
-   git clone <repo-url> && cd bambu-hub && ./run.sh
+   git clone https://github.com/jangtrinh/design-os-h3c-hub.git && cd design-os-h3c-hub && ./run.sh
    ```
 
 2. Open `http://127.0.0.1:4109` in your browser.

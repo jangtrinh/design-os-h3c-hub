@@ -15,7 +15,7 @@ def _make_test_client(tmp_path: Path, h3c_sample_payload: dict) -> TestClient:
         "id": "h3c-main",
         "name": "Bambu Lab H3C",
         "model": "H3C",
-        "ip": "192.168.68.52",
+        "ip": "192.168.1.50",
         "serial": "32XC0000000001",
         "cred_source": "custom",
         "access_code": "TOPSECRET",
