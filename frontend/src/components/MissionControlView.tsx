@@ -1,78 +1,115 @@
-import { useEffect, useState } from 'react'
-import {
-  AlertTriangle,
-  Camera,
-  DoorClosed,
-  DoorOpen,
-  Flame,
-  Lightbulb,
-  ShieldAlert,
-  Thermometer,
-  Wind,
-  Wrench,
-} from 'lucide-react'
+import { useEffect, useId, useState } from 'react'
+import { AlertTriangle, Camera, ExternalLink } from 'lucide-react'
 import type { AmsTray, CameraStatus, PrinterSnapshot, TelemetrySample } from '../types'
 import { api } from '../api'
 import { Ams3hVisualCard } from './Ams3hVisualCard'
 import { PrinterVisualCard } from './PrinterVisualCard'
+import { DsDialog, SwatchDot } from './ui'
 
 interface MissionControlProps {
   printer: PrinterSnapshot
   onAction: (action: string, params?: Record<string, unknown>, dryRun?: boolean) => Promise<void>
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'warn' | 'err', msg: string) => void
+  onOpenControls: () => void
+  onOpenUnlock: () => void
 }
 
-function fmtTemp(cur: number | null | undefined, tar: number | null | undefined) {
-  const c = cur === null || cur === undefined ? '—' : `${Math.round(cur)}°C`
-  if (tar && tar > 0) return `${c} / ${Math.round(tar)}°`
-  return c
-}
-
-function MiniSparkline({ samples }: { samples: TelemetrySample[] }) {
+function ThermalChart({ samples }: { samples: TelemetrySample[] }) {
   if (samples.length < 2) {
     return (
-      <div className="flex h-16 items-center justify-center rounded border border-[#262E3B]/60 bg-[#0B0D10]/60 text-[11px] text-slate-500">
-        Collecting thermal history samples (every 30s)...
+      <div className="rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4 text-xs text-[var(--colors-muted-foreground)]">
+        Waiting for thermal history samples.
       </div>
     )
   }
-  const w = 320
-  const h = 58
+
+  const w = 360
+  const h = 72
   const beds = samples.map((s) => s.bed_c ?? 0)
   const nozs = samples.map((s) => s.nozzle_c ?? 0)
   const chms = samples.map((s) => s.chamber_c ?? 0)
   const maxV = Math.max(80, ...beds, ...nozs, ...chms)
   const minV = 15
+
   const toPath = (vals: number[]) =>
     vals
       .map((v, i) => {
         const x = (i / Math.max(1, vals.length - 1)) * w
-        const y = h - ((Math.max(minV, v) - minV) / Math.max(1, maxV - minV)) * (h - 8) - 4
+        const y = h - ((Math.max(minV, v) - minV) / Math.max(1, maxV - minV)) * (h - 10) - 5
         return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
       })
       .join(' ')
 
+  const latest = samples[samples.length - 1]
+
   return (
-    <div className="rounded border border-[#262E3B]/70 bg-[#0B0D10]/70 p-2">
-      <div className="mb-1 flex items-center justify-between text-[10px] text-slate-400">
-        <span>Thermal History ({samples.length} pts)</span>
-        <span className="flex items-center gap-2">
-          <span className="text-rose-400">Nozzle</span>
-          <span className="text-amber-400">Bed</span>
-          <span className="text-sky-400">Chamber</span>
+    <div className="rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-[var(--colors-bg-foreground)]">Thermal history</span>
+        <span className="flex items-center gap-3 text-[var(--colors-muted-foreground)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-[var(--colors-primary)]" /> Nozzle
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-[var(--colors-warning)]" /> Bed
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-1.5 rounded-full bg-[var(--colors-info)]" /> Chamber
+          </span>
         </span>
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="h-14 w-full overflow-visible">
-        <path d={toPath(chms)} fill="none" stroke="#38BDF8" strokeWidth="1.5" opacity="0.85" />
-        <path d={toPath(beds)} fill="none" stroke="#F59E0B" strokeWidth="1.5" opacity="0.9" />
-        <path d={toPath(nozs)} fill="none" stroke="#FB7185" strokeWidth="1.5" opacity="0.95" />
+
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        role="img"
+        aria-label={`Thermal trend over ${samples.length} samples`}
+        className="h-16 w-full overflow-visible"
+      >
+        <path d={toPath(chms)} fill="none" stroke="var(--colors-info)" strokeWidth="1.75" opacity="0.85" />
+        <path d={toPath(beds)} fill="none" stroke="var(--colors-warning)" strokeWidth="1.75" opacity="0.9" />
+        <path d={toPath(nozs)} fill="none" stroke="var(--colors-primary)" strokeWidth="1.75" opacity="0.95" />
       </svg>
+
+      <table className="sr-only">
+        <caption>Thermal History Summary</caption>
+        <thead>
+          <tr>
+            <th>Channel</th>
+            <th>Latest °C</th>
+            <th>Peak °C</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Nozzle</td>
+            <td>{latest?.nozzle_c ?? 0}</td>
+            <td>{Math.max(...nozs)}</td>
+          </tr>
+          <tr>
+            <td>Bed</td>
+            <td>{latest?.bed_c ?? 0}</td>
+            <td>{Math.max(...beds)}</td>
+          </tr>
+          <tr>
+            <td>Chamber</td>
+            <td>{latest?.chamber_c ?? 0}</td>
+            <td>{Math.max(...chms)}</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   )
 }
 
-export function MissionControlView({ printer, onAction, onRefresh, onNotify }: MissionControlProps) {
+export function MissionControlView({
+  printer,
+  onAction,
+  onRefresh,
+  onNotify,
+  onOpenControls,
+  onOpenUnlock,
+}: MissionControlProps) {
   const [history, setHistory] = useState<TelemetrySample[]>([])
   const [camStatus, setCamStatus] = useState<CameraStatus | null>(null)
   const [camImgUrl, setCamImgUrl] = useState<string | null>(null)
@@ -81,6 +118,9 @@ export function MissionControlView({ printer, onAction, onRefresh, onNotify }: M
   const [editSpool, setEditSpool] = useState<{ amsId: string; tray: AmsTray } | null>(null)
   const [manualGrams, setManualGrams] = useState('')
   const [manualNote, setManualNote] = useState('')
+
+  const gramsId = useId()
+  const noteId = useId()
 
   const readOnly = printer.control_mode === 'read_only_cloud'
 
@@ -126,38 +166,44 @@ export function MissionControlView({ printer, onAction, onRefresh, onNotify }: M
       })
       await onRefresh()
       setEditSpool(null)
-      onNotify('ok', `Updated Slot ${editSpool.tray.ui_slot} manual weight to ${manualGrams} g`)
+      onNotify('ok', `Updated Slot ${editSpool.tray.ui_slot} weight to ${manualGrams} g`)
     } catch (e) {
-      onNotify('err', e instanceof Error ? e.message : 'Failed updating manual weight')
+      onNotify('err', e instanceof Error ? e.message : 'Failed updating weight')
     }
   }
 
-  const { thermals, fans, lights, airduct, sensors, ams, swaptek } = printer
-  const lightOn = lights.chamber_light === 'on'
+  const { thermals, fans, airduct, ams, swaptek } = printer
   const unit = ams.units[0]
-  const nozzleLabel = thermals.nozzle_type?.includes('0.')
+  const nozzleSpec = thermals.nozzle_type?.includes('0.')
     ? thermals.nozzle_type
     : `${thermals.nozzle_type || 'HS01'} ${thermals.nozzle_diameter_mm || 0.4}mm`
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {printer.hms.length > 0 && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-rose-300">
-            <AlertTriangle className="h-4 w-4" /> Active HMS Alerts ({printer.hms.length})
+        <div
+          role="alert"
+          className="rounded-[var(--radius-radius-lg)] bg-[var(--colors-accent)] p-4 text-[var(--colors-accent-foreground)]"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <AlertTriangle className="size-4 shrink-0 text-[var(--colors-destructive)]" />
+            <span>HMS Alerts ({printer.hms.length})</span>
           </div>
-          <div className="mt-2 space-y-1.5">
+          <div className="mt-2 space-y-1.5 text-xs">
             {printer.hms.map((h) => (
-              <div key={h.code} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div key={h.code} className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <span className="mono-num font-semibold text-rose-200">{h.code}</span>{' '}
-                  <span className="text-rose-100">
-                    [{h.module}/{h.severity}] {h.message}
-                  </span>
+                  <span className="tnum font-semibold">{h.code}</span> <span>{h.message}</span>
                 </div>
                 {h.wiki_url && (
-                  <a href={h.wiki_url} target="_blank" rel="noreferrer" className="text-amber-300 underline">
-                    Bambu Wiki →
+                  <a
+                    href={h.wiki_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex min-h-[44px] items-center gap-1 font-medium underline lg:min-h-[24px]"
+                  >
+                    <span>Wiki</span>
+                    <ExternalLink className="size-3" />
                   </a>
                 )}
               </div>
@@ -166,8 +212,8 @@ export function MissionControlView({ printer, onAction, onRefresh, onNotify }: M
         </div>
       )}
 
-      {/* Top 3-column Mission Grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Top Two-Column Operational Stage */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <PrinterVisualCard
           printer={printer}
           readOnly={readOnly}
@@ -175,188 +221,145 @@ export function MissionControlView({ printer, onAction, onRefresh, onNotify }: M
           onRequestStop={() => setConfirmStop(true)}
         />
 
-        {/* Camera & Light Card */}
-        <section className="flex flex-col justify-between rounded-xl border border-[#262E3B] bg-[#13171D] p-4 lg:col-span-4">
-          <div>
-            <div className="mb-2.5 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                <Camera className="h-3.5 w-3.5 text-emerald-400" /> Chamber Vision
-              </div>
-              <button
-                onClick={() => onAction('chamber_light', { on: !lightOn }, readOnly)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
-                  lightOn
-                    ? 'border-amber-400/50 bg-amber-400/15 text-amber-300'
-                    : 'border-[#262E3B] bg-[#1A2029] text-slate-300'
-                }`}
-              >
-                <Lightbulb className="h-3 w-3" /> {lightOn ? 'Light On' : 'Light Off'}
-              </button>
+        {/* Chamber Video + Fans / Hardware Strip / Thermal Curve */}
+        <section className="flex flex-col justify-between space-y-5 lg:col-span-7">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="text-[length:var(--typography-font-size-title)] font-semibold text-[var(--colors-bg-foreground)]">
+                Chamber
+              </h2>
+              {camImgUrl ? (
+                <button
+                  type="button"
+                  disabled={camLoading}
+                  onClick={() => loadSnapshot('timelapse_frame')}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] disabled:opacity-45 lg:min-h-[32px]"
+                >
+                  <Camera className="size-3.5" />
+                  <span>{camLoading ? 'Loading...' : 'Refresh'}</span>
+                </button>
+              ) : camStatus?.mode === 'cloud_locked' ? (
+                <button
+                  type="button"
+                  onClick={onOpenUnlock}
+                  className="inline-flex min-h-[44px] items-center rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
+                >
+                  Enable RTSP
+                </button>
+              ) : null}
             </div>
 
-            <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-[#262E3B] bg-[#0B0D10]">
-              {camStatus?.mode === 'rtsp' && camStatus.live_available ? (
-                <img
-                  src={`/api/printers/${encodeURIComponent(printer.id)}/camera/stream`}
-                  alt="Live Printer Camera"
-                  className="h-full w-full object-cover"
-                />
-              ) : camImgUrl ? (
-                <img src={camImgUrl} alt="Printer Timelapse Frame" className="h-full w-full object-cover" />
-              ) : (
-                <div className="space-y-2 p-4 text-center">
-                  <div className="text-xs font-medium text-slate-300">
-                    {camStatus?.mode === 'cloud_locked' ? 'RTSP Liveview Disabled' : 'Camera Idle / Ready'}
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-slate-400">
-                    Enable <strong className="text-emerald-300">LAN Only Liveview</strong> on H3C to unlock live RTSP while keeping Bambu Handy Cloud — or fetch the latest timelapse frame now:
-                  </p>
-                  <button
-                    onClick={() => loadSnapshot('timelapse_frame')}
-                    disabled={camLoading}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
-                  >
-                    <Camera className="h-3.5 w-3.5" />
-                    {camLoading ? 'Downloading Frame...' : 'Load Latest Timelapse Frame'}
-                  </button>
+            {camStatus?.mode === 'rtsp' && camStatus.live_available ? (
+              <img
+                src={`/api/printers/${encodeURIComponent(printer.id)}/camera/stream`}
+                alt="Live chamber camera"
+                className="aspect-video w-full rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-surface)] object-cover"
+              />
+            ) : camImgUrl ? (
+              <img
+                src={camImgUrl}
+                alt="Latest timelapse frame"
+                className="aspect-video w-full rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-surface)] object-cover"
+              />
+            ) : (
+              <div className="flex aspect-video flex-col items-center justify-center gap-3 rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-surface)] p-6 text-center">
+                <div className="text-xs font-medium text-[var(--colors-muted-foreground)]">
+                  {camStatus?.mode === 'cloud_locked' ? 'RTSP disabled' : 'Stream idle'}
                 </div>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-3 flex items-center justify-between border-t border-[#262E3B] pt-2.5 text-[11px] text-slate-400">
-            <span>
-              {camImgUrl
-                ? 'Source: TCP 6000 latest timelapse frame'
-                : 'Stream URL: rtsps://<ip>:322/streaming/live/1'}
-            </span>
-            {camImgUrl && (
-              <button onClick={() => loadSnapshot('timelapse_frame')} className="text-emerald-400 hover:underline">
-                Refresh Frame
-              </button>
+                <button
+                  type="button"
+                  onClick={() => loadSnapshot('timelapse_frame')}
+                  disabled={camLoading}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-[var(--radius-radius-md)] bg-[var(--colors-primary)] px-4 text-xs font-medium text-[var(--colors-primary-foreground)] transition-[background-color] duration-100 hover:bg-[var(--colors-primary-hover)] disabled:opacity-45 lg:min-h-[34px]"
+                >
+                  <Camera className="size-3.5" />
+                  <span>{camLoading ? 'Loading frame...' : 'Load timelapse frame'}</span>
+                </button>
+              </div>
             )}
           </div>
-        </section>
 
-        {/* Thermals, Fans & Airduct Card */}
-        <section className="space-y-3 rounded-xl border border-[#262E3B] bg-[#13171D] p-4 lg:col-span-4">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Thermals, Fans & Airduct
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                sensors.door_open ? 'bg-rose-500/15 text-rose-300' : 'bg-[#1A2029] text-slate-300'
-              }`}
-            >
-              {sensors.door_open ? <DoorOpen className="h-3 w-3" /> : <DoorClosed className="h-3 w-3" />}
-              Door {sensors.door_open ? 'OPEN' : 'Closed'}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-lg border border-[#262E3B] bg-[#0B0D10] p-2.5">
-              <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                <Flame className="h-3 w-3 text-rose-400" /> Nozzle
-              </div>
-              <div className="mono-num mt-1 text-base font-bold text-slate-100">
-                {fmtTemp(thermals.nozzle_c, thermals.nozzle_target_c)}
-              </div>
-              <div className="mono-num truncate text-[10px] text-slate-500">{nozzleLabel}</div>
+          {/* Hardware Spec & Fan Speeds */}
+          <dl className="grid grid-cols-3 gap-x-4 gap-y-3 border-t border-[var(--colors-border)] pt-4 sm:grid-cols-6">
+            <div>
+              <dt className="text-xs text-[var(--colors-muted-foreground)]">Nozzle</dt>
+              <dd className="tnum mt-0.5 text-sm font-semibold text-[var(--colors-bg-foreground)]">{nozzleSpec}</dd>
             </div>
-            <div className="rounded-lg border border-[#262E3B] bg-[#0B0D10] p-2.5">
-              <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                <Thermometer className="h-3 w-3 text-amber-400" /> Bed
-              </div>
-              <div className="mono-num mt-1 text-base font-bold text-slate-100">
-                {fmtTemp(thermals.bed_c, thermals.bed_target_c)}
-              </div>
-              <div className="text-[10px] text-slate-500">Textured PEI</div>
+            <div>
+              <dt className="text-xs text-[var(--colors-muted-foreground)]">Airduct</dt>
+              <dd className="mt-0.5 text-sm font-semibold text-[var(--colors-bg-foreground)]">
+                {airduct.mode_label || 'Cooling'}
+              </dd>
             </div>
-            <div className="rounded-lg border border-[#262E3B] bg-[#0B0D10] p-2.5">
-              <div className="flex items-center gap-1 text-[11px] text-slate-400">
-                <Thermometer className="h-3 w-3 text-sky-400" /> Chamber
-              </div>
-              <div className="mono-num mt-1 text-base font-bold text-slate-100">
-                {fmtTemp(thermals.chamber_c, thermals.chamber_target_c)}
-              </div>
-              <div className="truncate text-[10px] text-slate-500">{airduct.mode_label || 'Cooling'}</div>
+            <div>
+              <dt className="text-xs text-[var(--colors-muted-foreground)]">Part fan</dt>
+              <dd className="tnum mt-0.5 text-sm font-semibold text-[var(--colors-bg-foreground)]">{fans.part_pct}%</dd>
             </div>
-          </div>
+            <div>
+              <dt className="text-xs text-[var(--colors-muted-foreground)]">Aux fan</dt>
+              <dd className="tnum mt-0.5 text-sm font-semibold text-[var(--colors-bg-foreground)]">{fans.aux_pct}%</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[var(--colors-muted-foreground)]">Chamber fan</dt>
+              <dd className="tnum mt-0.5 text-sm font-semibold text-[var(--colors-bg-foreground)]">{fans.chamber_pct}%</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[var(--colors-muted-foreground)]">Heatbreak</dt>
+              <dd className="tnum mt-0.5 text-sm font-semibold text-[var(--colors-bg-foreground)]">{fans.heatbreak_pct}%</dd>
+            </div>
+          </dl>
 
-          <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
-            {[
-              ['Part', fans.part_pct],
-              ['Aux', fans.aux_pct],
-              ['Chamber', fans.chamber_pct],
-              ['Heatbrk', fans.heatbreak_pct],
-            ].map(([lbl, pct]) => (
-              <div key={String(lbl)} className="rounded border border-[#262E3B] bg-[#0B0D10] py-1.5">
-                <div className="text-[10px] text-slate-500">{lbl}</div>
-                <div className="mono-num flex items-center justify-center gap-1 font-semibold text-slate-200">
-                  <Wind className="h-2.5 w-2.5 text-sky-400" /> {pct}%
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <MiniSparkline samples={history} />
+          <ThermalChart samples={history} />
         </section>
       </div>
 
-      {/* Physical 2-Row AMS 3H Card */}
+      {/* Physical AMS 3H Dual-Row Rack */}
       {unit && (
         <Ams3hVisualCard
           unit={unit}
           refillGroups={ams.refill_groups}
           activeTrayNow={ams.tray_now}
-          readOnly={readOnly}
           onSelectTray={(amsId, tray) => {
             setEditSpool({ amsId, tray })
             setManualGrams(String(tray.effective_remain_g ?? 1000))
             setManualNote(tray.manual_note || '')
           }}
-          onDryAction={(params) => onAction('ams_drying', params, readOnly)}
+          onOpenControls={onOpenControls}
         />
       )}
 
       {/* SwapTek 9-Tool Hotend Rack */}
       {swaptek.length > 0 && (
-        <section className="rounded-xl border border-[#262E3B] bg-[#13171D] p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Wrench className="h-4 w-4 text-emerald-400" /> SwapTek 9-Hotend Rack (T0–T8)
-            </div>
-            <span className="text-xs text-slate-400">Lifetime hours & swap telemetry from H3C</span>
-          </div>
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
+        <section className="space-y-4 border-t border-[var(--colors-border)] pt-5">
+          <h2 className="text-[length:var(--typography-font-size-title)] font-semibold text-[var(--colors-bg-foreground)]">
+            SwapTek
+          </h2>
+          <div className="grid grid-cols-3 gap-3 rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-4 sm:grid-cols-5 lg:grid-cols-9">
             {swaptek.map((nz) => (
               <div
                 key={nz.tool}
-                className={`rounded-lg border p-2.5 text-xs ${
-                  nz.active ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-[#262E3B] bg-[#0B0D10]'
+                className={`space-y-1.5 rounded-[var(--radius-radius-sm)] p-2.5 text-xs ${
+                  nz.active ? 'bg-[var(--colors-accent)]' : 'bg-[var(--colors-surface)]'
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="mono-num font-bold text-slate-100">{nz.tool}</span>
+                <div className="flex items-center justify-between gap-1">
+                  <span className="tnum font-semibold text-[var(--colors-bg-foreground)]">{nz.tool}</span>
                   <span
-                    className={`mono-num rounded px-1 py-0.5 text-[10px] font-medium ${
-                      nz.type === 'HT01' ? 'bg-amber-500/20 text-amber-300' : 'bg-[#1A2029] text-slate-300'
+                    className={`tnum text-xs font-medium ${
+                      nz.type === 'HT01' ? 'text-[var(--colors-warning)]' : 'text-[var(--colors-muted-foreground)]'
                     }`}
                   >
                     {nz.type || 'HS01'}
                   </span>
                 </div>
-                <div className="mt-2 flex items-center gap-1.5">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full border border-white/20"
-                    style={{ backgroundColor: nz.color_hex || '#1E293B' }}
-                  />
-                  <span className="mono-num text-[11px] text-slate-300">{nz.filament_id || 'Empty'}</span>
+                <div className="flex items-center gap-1.5">
+                  <SwatchDot color={nz.color_hex} />
+                  <span className="tnum text-xs text-[var(--colors-bg-foreground)]">
+                    {nz.filament_id || 'Empty'}
+                  </span>
                 </div>
-                <div className="mono-num mt-1.5 flex flex-wrap justify-between gap-x-2 text-[10px] text-slate-400">
-                  <span>{nz.print_hours}h</span>
-                  <span>{nz.swap_count} swaps</span>
+                <div className="tnum text-xs text-[var(--colors-muted-foreground)]">
+                  {nz.print_hours}h · {nz.swap_count} swaps
                 </div>
               </div>
             ))}
@@ -365,83 +368,89 @@ export function MissionControlView({ printer, onAction, onRefresh, onNotify }: M
       )}
 
       {/* Confirm Stop Modal */}
-      {confirmStop && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <div className="w-full max-w-sm rounded-xl border border-rose-500/40 bg-[#13171D] p-5">
-            <div className="flex items-center gap-2 text-base font-semibold text-rose-300">
-              <ShieldAlert className="h-5 w-5" />
-              {readOnly ? 'Preview Stop Payload (Dry Run)' : 'Confirm Emergency Print Stop'}
-            </div>
-            <p className="mt-2 text-xs text-slate-300">
-              {readOnly
-                ? 'H3C is in Cloud Read-Only mode. Running Dry-Run inspects the exact stop JSON payload without sending.'
-                : 'Stopping an active print cannot be resumed. Confirm you want to cancel immediately.'}
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button
-                onClick={() => setConfirmStop(false)}
-                className="rounded border border-[#262E3B] px-3 py-1.5 text-xs text-slate-300"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={async () => {
-                  setConfirmStop(false)
-                  await onAction('stop', {}, readOnly)
-                }}
-                className="rounded bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500"
-              >
-                {readOnly ? 'Inspect Stop Payload' : 'Confirm Stop'}
-              </button>
-            </div>
-          </div>
+      <DsDialog
+        open={confirmStop}
+        title={readOnly ? 'Inspect Stop Payload' : 'Stop Print'}
+        onClose={() => setConfirmStop(false)}
+        maxWidthClass="max-w-sm"
+      >
+        <p className="text-xs text-[var(--colors-muted-foreground)]">
+          {readOnly
+            ? 'Generates the stop command payload in Dry-Run without transmitting.'
+            : 'Stopping a print cannot be resumed.'}
+        </p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setConfirmStop(false)}
+            className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-4 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              setConfirmStop(false)
+              await onAction('stop', {}, readOnly)
+            }}
+            className="min-h-[44px] rounded-[var(--radius-radius-md)] bg-[var(--colors-primary)] px-4 text-xs font-medium text-[var(--colors-primary-foreground)] hover:bg-[var(--colors-primary-hover)] lg:min-h-[34px]"
+          >
+            {readOnly ? 'Inspect Payload' : 'Stop Print'}
+          </button>
         </div>
-      )}
+      </DsDialog>
 
       {/* Manual Spool Override Modal */}
-      {editSpool && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-          <form
-            onSubmit={saveManualSpool}
-            className="w-full max-w-sm space-y-3 rounded-xl border border-[#262E3B] bg-[#13171D] p-5"
-          >
-            <h3 className="text-sm font-semibold text-slate-100">
-              Update Manual Filament Estimate — Slot {editSpool.tray.ui_slot}
-            </h3>
-            <label className="block space-y-1 text-xs">
-              <span className="text-slate-400">Remaining Grams (g)</span>
-              <input
-                type="number"
-                min={0}
-                max={5000}
-                value={manualGrams}
-                onChange={(e) => setManualGrams(e.target.value)}
-                className="mono-num w-full rounded border border-[#262E3B] bg-[#0B0D10] px-2.5 py-1.5 text-slate-100"
-              />
+      <DsDialog
+        open={Boolean(editSpool)}
+        title={editSpool ? `Slot ${editSpool.tray.ui_slot} Weight` : 'Spool Weight'}
+        onClose={() => setEditSpool(null)}
+        maxWidthClass="max-w-sm"
+      >
+        <form onSubmit={saveManualSpool} className="space-y-3">
+          <div>
+            <label htmlFor={gramsId} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
+              Remaining grams
             </label>
-            <label className="block space-y-1 text-xs">
-              <span className="text-slate-400">Note</span>
-              <input
-                value={manualNote}
-                onChange={(e) => setManualNote(e.target.value)}
-                className="w-full rounded border border-[#262E3B] bg-[#0B0D10] px-2.5 py-1.5 text-slate-100"
-              />
+            <input
+              id={gramsId}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              value={manualGrams}
+              onChange={(e) => setManualGrams(e.target.value.replace(/[^0-9]/g, ''))}
+              className="tnum min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor={noteId} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
+              Note
             </label>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditSpool(null)}
-                className="rounded border border-[#262E3B] px-3 py-1.5 text-xs text-slate-300"
-              >
-                Cancel
-              </button>
-              <button type="submit" className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white">
-                Save Grams
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+            <input
+              id={noteId}
+              autoComplete="off"
+              value={manualNote}
+              onChange={(e) => setManualNote(e.target.value)}
+              className="min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setEditSpool(null)}
+              className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-4 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="min-h-[44px] rounded-[var(--radius-radius-md)] bg-[var(--colors-primary)] px-4 text-xs font-medium text-[var(--colors-primary-foreground)] hover:bg-[var(--colors-primary-hover)] lg:min-h-[34px]"
+            >
+              Save
+            </button>
+          </div>
+        </form>
+      </DsDialog>
     </div>
   )
 }

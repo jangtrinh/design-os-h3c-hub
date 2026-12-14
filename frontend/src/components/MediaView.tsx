@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Download, Film, FolderArchive, Play, RefreshCw } from 'lucide-react'
+import { Download, Play, RefreshCw } from 'lucide-react'
 import type { MediaFile, PrinterSnapshot } from '../types'
 import { api } from '../api'
+import { SegmentedControl } from './ui'
 
 interface MediaViewProps {
   printer: PrinterSnapshot
@@ -10,7 +11,7 @@ interface MediaViewProps {
 
 function fmtSize(bytes: number) {
   if (!bytes) return '—'
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   return `${Math.round(bytes / 1024)} KB`
 }
 
@@ -25,133 +26,131 @@ export function MediaView({ printer, onNotify }: MediaViewProps) {
     try {
       const res = await api.getMedia(printer.id, mediaType)
       setFiles(res.files || [])
-      if (mediaType === 'timelapse' && res.files?.length && !activeVideo) {
-        setActiveVideo(res.files[0])
+      if (mediaType === 'timelapse' && res.files?.length) {
+        setActiveVideo((cur) => cur ?? res.files[0])
       }
     } catch (e) {
-      onNotify('err', e instanceof Error ? e.message : 'TCP 6000 listing failed')
+      onNotify('err', e instanceof Error ? e.message : 'Unable to list files')
     } finally {
       setLoading(false)
     }
-  }, [printer.id, mediaType, onNotify, activeVideo])
+  }, [printer.id, mediaType, onNotify])
 
   useEffect(() => {
     void loadFiles()
-  }, [printer.id, mediaType])
+  }, [loadFiles])
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#262E3B] bg-[#13171D] p-4">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Film className="h-4 w-4 text-emerald-400" /> Internal Storage & Timelapse Explorer (TCP 6000)
-          </div>
-          <p className="mono-num text-xs text-slate-400">
-            Internal free: {printer.camera.tl_internal_free_mb ?? '—'} MB /{' '}
-            {printer.camera.tl_internal_total_mb ?? '—'} MB · Works in both Cloud & LAN mode
-          </p>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+          <h1 className="text-[length:var(--typography-font-size-heading)] font-semibold tracking-tight text-[var(--colors-bg-foreground)]">
+            Media
+          </h1>
+          <span className="tnum text-xs text-[var(--colors-muted-foreground)]">
+            {printer.camera.tl_internal_free_mb ?? '—'} / {printer.camera.tl_internal_total_mb ?? '—'} MB free
+          </span>
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <button
-            onClick={() => {
-              setMediaType('timelapse')
+        <div className="flex items-center gap-2">
+          <SegmentedControl<'timelapse' | 'model'>
+            ariaLabel="Media category"
+            value={mediaType}
+            onChange={(next) => {
+              setMediaType(next)
               setActiveVideo(null)
             }}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-medium ${
-              mediaType === 'timelapse'
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                : 'border-[#262E3B] bg-[#0B0D10] text-slate-300'
-            }`}
-          >
-            <Film className="h-3.5 w-3.5" /> Timelapses (.mp4)
-          </button>
+            options={[
+              { value: 'timelapse', label: 'Timelapses' },
+              { value: 'model', label: 'Models' },
+            ]}
+          />
           <button
-            onClick={() => {
-              setMediaType('model')
-              setActiveVideo(null)
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-medium ${
-              mediaType === 'model'
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                : 'border-[#262E3B] bg-[#0B0D10] text-slate-300'
-            }`}
-          >
-            <FolderArchive className="h-3.5 w-3.5" /> Cached 3MF Models
-          </button>
-          <button
-            onClick={loadFiles}
+            type="button"
+            aria-label="Refresh media files"
             disabled={loading}
-            className="inline-flex items-center gap-1 rounded-md border border-[#262E3B] bg-[#1A2029] px-2.5 py-1.5 text-slate-200"
+            onClick={loadFiles}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] disabled:opacity-45 lg:min-h-[32px] lg:min-w-[32px]"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         {mediaType === 'timelapse' && (
-          <section className="rounded-xl border border-[#262E3B] bg-[#13171D] p-4 lg:col-span-5">
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Inline Player {activeVideo ? `— ${activeVideo.name}` : ''}
-            </div>
+          <section className="space-y-2.5 lg:col-span-5">
             {activeVideo?.stream_url ? (
               <video
                 key={activeVideo.path}
                 src={activeVideo.stream_url}
                 controls
-                className="aspect-video w-full rounded-lg border border-[#262E3B] bg-black"
+                preload="none"
+                className="aspect-video w-full rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg-foreground)]"
               />
             ) : (
-              <div className="flex aspect-video items-center justify-center rounded-lg border border-[#262E3B] bg-[#0B0D10] text-xs text-slate-500">
-                Select a timelapse .mp4 on the right to download via TCP 6000 & play.
+              <div className="flex aspect-video items-center justify-center rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-surface)] p-6 text-center text-xs text-[var(--colors-muted-foreground)]">
+                Select a timelapse to play.
+              </div>
+            )}
+            {activeVideo && (
+              <div className="break-all text-xs font-medium text-[var(--colors-bg-foreground)]">
+                {activeVideo.name}
               </div>
             )}
           </section>
         )}
 
-        <section
-          className={`rounded-xl border border-[#262E3B] bg-[#13171D] p-4 ${
-            mediaType === 'timelapse' ? 'lg:col-span-7' : 'lg:col-span-12'
-          }`}
-        >
-          <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
-            <span>
-              {loading ? 'Querying printer over TCP 6000...' : `${files.length} files found`}
-            </span>
-          </div>
-          <div className="max-h-[460px] divide-y divide-[#262E3B]/70 overflow-auto rounded-lg border border-[#262E3B] bg-[#0B0D10]">
-            {files.map((f) => (
-              <div
-                key={f.path}
-                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-[#13171D]"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-slate-200">{f.name}</div>
-                  <div className="mono-num text-[10px] text-slate-500">
-                    {fmtSize(f.size)} · {f.storage} · {f.path}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {f.media_type === 'timelapse' && (
-                    <button
-                      onClick={() => setActiveVideo(f)}
-                      className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
-                    >
-                      <Play className="h-3 w-3" /> Play
-                    </button>
-                  )}
-                  {f.stream_url && (
-                    <a
-                      href={`${f.stream_url}&download=true`}
-                      className="inline-flex items-center gap-1 rounded border border-[#262E3B] bg-[#1A2029] px-2 py-1 text-[11px] text-slate-300 hover:text-white"
-                    >
-                      <Download className="h-3 w-3" /> Save
-                    </a>
-                  )}
-                </div>
+        <section className={mediaType === 'timelapse' ? 'lg:col-span-7' : 'lg:col-span-12'}>
+          <div className="rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-4">
+            {files.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--colors-muted-foreground)]">
+                {loading ? 'Loading files...' : 'No files found.'}
               </div>
-            ))}
+            ) : (
+              <div className="divide-y divide-[var(--colors-border-subtle)]">
+                {files.map((f) => {
+                  const selected = activeVideo?.path === f.path
+                  return (
+                    <div
+                      key={f.path}
+                      className={`flex flex-wrap items-center justify-between gap-3 px-2 py-3 text-xs ${
+                        selected ? 'bg-[var(--colors-surface)]' : ''
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="break-all font-medium text-[var(--colors-bg-foreground)]">{f.name}</div>
+                        <div className="tnum mt-0.5 text-xs text-[var(--colors-muted-foreground)]">
+                          {fmtSize(f.size)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {f.media_type === 'timelapse' && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveVideo(f)}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
+                          >
+                            <Play className="size-3 text-[var(--colors-primary)]" />
+                            <span>Play</span>
+                          </button>
+                        )}
+                        {f.stream_url && (
+                          <a
+                            href={`${f.stream_url}&download=true`}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
+                          >
+                            <Download className="size-3" />
+                            <span>Save</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </section>
       </div>

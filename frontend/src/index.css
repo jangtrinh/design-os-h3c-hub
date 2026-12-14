@@ -1,32 +1,134 @@
-@import "tailwindcss";
+@import "tailwindcss" source("../src");
 
-:root {
-  color-scheme: dark;
-  --bg-obsidian: #0B0D10;
-  --bg-surface: #13171D;
-  --bg-elevated: #1A2029;
-  --border-subtle: #262E3B;
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/Oi-Sans.woff2") format("woff2");
+}
+
+@theme {
+  --colors-accent: #fdf2f3;
+  --colors-accent-foreground: #7f231b;
+  --colors-bg: #ffffff;
+  --colors-bg-active: #e4e4e7;
+  --colors-bg-foreground: #18181b;
+  --colors-bg-hover: #f4f4f5;
+  --colors-border: #e4e4e7;
+  --colors-border-focus: #b9382c;
+  --colors-border-strong: #d4d4d8;
+  --colors-border-subtle: #f1f0ec;
+  --colors-canvas: #fcfcfb;
+  --colors-canvas-foreground: #18181b;
+  --colors-card: #f7f6f4;
+  --colors-card-foreground: #18181b;
+  --colors-component: #0e7490;
+  --colors-component-foreground: #ffffff;
+  --colors-destructive: #b91c1c;
+  --colors-destructive-foreground: #ffffff;
+  --colors-info: #1d4ed8;
+  --colors-info-foreground: #ffffff;
+  --colors-input: #e4e4e7;
+  --colors-muted: #f4f4f5;
+  --colors-muted-foreground: #52525b;
+  --colors-neutral: #52525b;
+  --colors-neutral-foreground: #ffffff;
+  --colors-popover: #ffffff;
+  --colors-popover-foreground: #18181b;
+  --colors-primary: #b9382c;
+  --colors-primary-active: #7f231b;
+  --colors-primary-foreground: #ffffff;
+  --colors-primary-hover: #9f2f25;
+  --colors-ring: #b9382c;
+  --colors-secondary: #f1f0ec;
+  --colors-secondary-active: #d4d2cd;
+  --colors-secondary-foreground: #18181b;
+  --colors-secondary-hover: #e6e4e0;
+  --colors-success: #15803d;
+  --colors-success-foreground: #ffffff;
+  --colors-surface: #f7f6f4;
+  --colors-surface-active: #e6e4e0;
+  --colors-surface-foreground: #18181b;
+  --colors-surface-hover: #f1f0ec;
+  --colors-warning: #b45309;
+  --colors-warning-foreground: #ffffff;
+  --duration-duration-fast: 100ms;
+  --duration-duration-normal: 180ms;
+  --duration-duration-slow: 280ms;
+  --radius-radius-lg: 14px;
+  --radius-radius-md: 10px;
+  --radius-radius-pill: 9999px;
+  --radius-radius-sm: 6px;
+  --radius-radius-xl: 20px;
+  --radius-radius-xs: 4px;
+  --spacing-space-1: 4px;
+  --spacing-space-2: 8px;
+  --spacing-space-3: 12px;
+  --spacing-space-4: 16px;
+  --spacing-space-5: 20px;
+  --spacing-space-6: 24px;
+  --spacing-space-8: 32px;
+  --spacing-space-10: 40px;
+  --spacing-space-12: 48px;
+  --typography-font-family-display: Playfair Display, Georgia, serif;
+  --typography-font-family-sans: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  --typography-font-size-body: 14px;
+  --typography-font-size-heading: 20px;
+  --typography-font-size-small: 12px;
+  --typography-font-size-title: 16px;
+}
+
+html {
+  font-size: 16px;
+  color-scheme: light;
 }
 
 body {
-  background-color: var(--bg-obsidian);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--colors-canvas);
+  color: var(--colors-bg-foreground);
+  font-family: var(--typography-font-family-sans);
+  font-size: var(--typography-font-size-body);
+  line-height: 1.5;
+  caret-color: var(--colors-primary);
 }
 
-.mono-num {
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+.tnum {
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom thin dark scrollbar */
+.shadow-ring-border {
+  box-shadow:
+    0 10px 28px -10px var(--colors-border-strong),
+    0 0 0 1px var(--colors-border);
+}
+
+:focus-visible {
+  outline: 2px solid var(--colors-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
+
 ::-webkit-scrollbar-track {
-  background: #0B0D10;
+  background: var(--colors-canvas);
 }
+
 ::-webkit-scrollbar-thumb {
-  background: #262E3B;
-  border-radius: 3px;
+  background: var(--colors-border-strong);
+  border-radius: var(--radius-radius-pill);
 }

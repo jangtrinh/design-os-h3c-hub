@@ -1,0 +1,23 @@
+{
+  "changelog": [
+    {
+      "by": "ui ds set-role",
+      "from": "background",
+      "kind": "set-role",
+      "path": "colors.bg-foreground",
+      "to": "foreground",
+      "ts": "2026-12-14T05:26:52.386Z"
+    }
+  ],
+  "compiledHash": "sha256-uQJv4bpoQDecwntg9mvW4RIEoZ9U00fuhbITsnvLW7M",
+  "createdAt": "2026-12-14T05:26:47.127Z",
+  "generation": 2,
+  "intent": "imported from design/tokens.json",
+  "name": "bambu-hub",
+  "persona": {
+    "family": "imported",
+    "slug": "imported"
+  },
+  "registryHash": "sha256-SSt6U5_2txSLRWCLIhVJ2XMsW2WODUBMKGFj44qhvZI",
+  "version": "1.0.0"
+}

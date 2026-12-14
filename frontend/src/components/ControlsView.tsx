@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Code2, Flame, Home, ShieldCheck, Wind } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Home } from 'lucide-react'
 import type { PrinterSnapshot } from '../types'
 import { api } from '../api'
+import { DsStepper, SegmentedControl } from './ui'
 
 interface ControlsViewProps {
   printer: PrinterSnapshot
@@ -9,29 +10,33 @@ interface ControlsViewProps {
   onNotify: (kind: 'ok' | 'warn' | 'err', msg: string) => void
 }
 
+const FAN_PRESETS = [0, 25, 50, 75, 100] as const
+
 export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps) {
   const readOnly = printer.control_mode === 'read_only_cloud'
-  const [dryRunMode, setDryRunMode] = useState(readOnly)
+  const [dryRunMode, setDryRunMode] = useState(true)
   const [bedTemp, setBedTemp] = useState(70)
   const [nozzleTemp, setNozzleTemp] = useState(250)
   const [chamberTemp, setChamberTemp] = useState(45)
   const [partFan, setPartFan] = useState(printer.fans.part_pct || 0)
-  const [auxFan, setAuxFan] = useState(printer.fans.aux_pct || 10)
+  const [auxFan, setAuxFan] = useState(printer.fans.aux_pct || 0)
   const [chamberFan, setChamberFan] = useState(printer.fans.chamber_pct || 0)
-  const [dryZone, setDryZone] = useState(1)
+  const [dryZone, setDryZone] = useState<number>(1)
   const [dryTemp, setDryTemp] = useState(65)
   const [dryHours, setDryHours] = useState(8)
   const [inspectorJson, setInspectorJson] = useState<string>('')
 
+  const effectiveDryRun = readOnly ? true : dryRunMode
+
   const runWithInspect = async (action: string, params: Record<string, unknown>) => {
     try {
-      const res = await api.sendCommand(printer.id, action, params, dryRunMode)
+      const res = await api.sendCommand(printer.id, action, params, effectiveDryRun)
       if (res.payloads) {
         setInspectorJson(JSON.stringify(res.payloads, null, 2))
       }
       onNotify(
-        dryRunMode ? 'warn' : 'ok',
-        dryRunMode ? `Dry-Run generated ${action} payload` : `Sent ${action} to ${printer.name}`,
+        effectiveDryRun ? 'warn' : 'ok',
+        effectiveDryRun ? `Dry-Run generated ${action}` : `Sent ${action} to ${printer.name}`,
       )
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Command failed'
@@ -41,199 +46,209 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#262E3B] bg-[#13171D] px-4 py-3">
-        <div>
-          <div className="text-sm font-semibold text-slate-100">Hardware Controls & Payload Inspector</div>
-          <div className="text-xs text-slate-400">
-            {readOnly
-              ? 'Cloud Read-Only Mode active — toggle Dry-Run to inspect exact ha-bambulab MQTT payloads safely.'
-              : 'LAN Developer Mode active — commands execute live over TLS 8883 unless Dry-Run is toggled.'}
-          </div>
-        </div>
-        <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#262E3B] bg-[#0B0D10] px-3 py-1.5 text-xs">
-          <input
-            type="checkbox"
-            checked={dryRunMode}
-            onChange={(e) => setDryRunMode(e.target.checked)}
-            className="accent-emerald-500"
-          />
-          <span className="font-medium text-slate-200">Dry-Run (Inspect Only)</span>
-        </label>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[length:var(--typography-font-size-heading)] font-semibold tracking-tight text-[var(--colors-bg-foreground)]">
+          Controls
+        </h1>
+
+        <SegmentedControl<'dry' | 'live'>
+          ariaLabel="Execution mode"
+          value={effectiveDryRun ? 'dry' : 'live'}
+          onChange={(mode) => setDryRunMode(mode === 'dry')}
+          options={[
+            { value: 'dry', label: 'Dry-Run' },
+            { value: 'live', label: 'Live', disabled: readOnly },
+          ]}
+        />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         {/* Temperatures & Airduct */}
-        <section className="space-y-3 rounded-xl border border-[#262E3B] bg-[#13171D] p-4 lg:col-span-4">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <Flame className="h-3.5 w-3.5 text-rose-400" /> Thermal Targets & Airduct
-          </div>
-          {[
-            ['Nozzle (°C)', nozzleTemp, setNozzleTemp, 'nozzle', 0, 350],
-            ['Bed (°C)', bedTemp, setBedTemp, 'bed', 0, 120],
-            ['Chamber (°C)', chamberTemp, setChamberTemp, 'chamber', 0, 65],
-          ].map(([label, val, setter, target, min, max]) => (
-            <div key={String(target)} className="flex items-center gap-2 text-xs">
-              <span className="w-24 text-slate-300">{label as string}</span>
-              <input
-                type="number"
-                min={min as number}
-                max={max as number}
-                value={val as number}
-                onChange={(e) => (setter as (n: number) => void)(Number(e.target.value))}
-                className="mono-num w-20 rounded border border-[#262E3B] bg-[#0B0D10] px-2 py-1 text-slate-100"
-              />
-              <button
-                onClick={() => runWithInspect('set_temperature', { target, temp_c: val })}
-                className="rounded border border-[#262E3B] bg-[#1A2029] px-2.5 py-1 text-slate-200 hover:border-emerald-500/50"
-              >
-                Set
-              </button>
-            </div>
-          ))}
+        <section className="space-y-4 rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--colors-bg-foreground)]">Temperatures</h2>
 
-          {printer.capabilities.airduct && (
-            <div className="border-t border-[#262E3B] pt-3">
-              <div className="mb-1.5 text-xs text-slate-400">H3C Airduct Mode</div>
-              <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-3">
+            {[
+              { label: 'Nozzle', val: nozzleTemp, set: setNozzleTemp, target: 'nozzle', min: 0, max: 350 },
+              { label: 'Bed', val: bedTemp, set: setBedTemp, target: 'bed', min: 0, max: 120 },
+              { label: 'Chamber', val: chamberTemp, set: setChamberTemp, target: 'chamber', min: 0, max: 65 },
+            ].map((row) => (
+              <div key={row.target} className="flex items-end justify-between gap-3">
+                <DsStepper
+                  label={row.label}
+                  value={row.val}
+                  min={row.min}
+                  max={row.max}
+                  step={5}
+                  unit="°C"
+                  onChange={row.set}
+                />
                 <button
-                  onClick={() => runWithInspect('set_airduct', { mode_id: 0 })}
-                  className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
-                    printer.airduct.mode_id === 0
-                      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                      : 'border-[#262E3B] bg-[#0B0D10] text-slate-300'
-                  }`}
+                  type="button"
+                  onClick={() => runWithInspect('set_temperature', { target: row.target, temp_c: row.val })}
+                  className="min-h-[44px] min-w-[60px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] transition-[background-color,border-color] duration-100 hover:bg-[var(--colors-surface-hover)] lg:min-h-[36px]"
                 >
-                  Cooling (0)
-                </button>
-                <button
-                  onClick={() => runWithInspect('set_airduct', { mode_id: 1 })}
-                  className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
-                    printer.airduct.mode_id === 1
-                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                      : 'border-[#262E3B] bg-[#0B0D10] text-slate-300'
-                  }`}
-                >
-                  Heating & Filter (1)
+                  Set
                 </button>
               </div>
+            ))}
+          </div>
+
+          {printer.capabilities.airduct && (
+            <div className="space-y-2 border-t border-[var(--colors-border-subtle)] pt-4">
+              <div className="text-xs font-medium text-[var(--colors-muted-foreground)]">Airduct</div>
+              <SegmentedControl<number>
+                ariaLabel="Airduct mode"
+                value={printer.airduct.mode_id ?? 0}
+                onChange={(mode_id) => runWithInspect('set_airduct', { mode_id })}
+                options={[
+                  { value: 0, label: 'Cooling' },
+                  { value: 1, label: 'Heating' },
+                ]}
+              />
             </div>
           )}
         </section>
 
-        {/* Fans & Axis Jog */}
-        <section className="space-y-3 rounded-xl border border-[#262E3B] bg-[#13171D] p-4 lg:col-span-4">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <Wind className="h-3.5 w-3.5 text-sky-400" /> Fans & Safe Axis Motion
-          </div>
-          {[
-            ['Part Cooling', partFan, setPartFan, 'part'],
-            ['Aux Fan (Right)', auxFan, setAuxFan, 'aux'],
-            ['H3C Chamber Fan', chamberFan, setChamberFan, 'chamber'],
-          ].map(([label, pct, setter, fanKey]) => (
-            <div key={String(fanKey)} className="space-y-1 text-xs">
-              <div className="flex justify-between text-slate-300">
-                <span>{label as string}</span>
-                <span className="mono-num font-semibold">{pct as number}%</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={10}
-                  value={pct as number}
-                  onChange={(e) => (setter as (n: number) => void)(Number(e.target.value))}
-                  className="flex-1 accent-emerald-500"
-                />
-                <button
-                  onClick={() => runWithInspect('set_fan', { fan: fanKey, pct })}
-                  className="rounded border border-[#262E3B] bg-[#1A2029] px-2 py-0.5 text-[11px] text-slate-200"
-                >
-                  Apply
-                </button>
-              </div>
-            </div>
-          ))}
+        {/* Fans & Motion */}
+        <section className="space-y-4 rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--colors-bg-foreground)]">Fans & Motion</h2>
 
-          <div className="border-t border-[#262E3B] pt-3">
-            <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
-              <span>Axis Jog (10 mm step)</span>
+          <div className="space-y-3">
+            {[
+              { label: 'Part', val: partFan, set: setPartFan, fan: 'part' },
+              { label: 'Aux', val: auxFan, set: setAuxFan, fan: 'aux' },
+              { label: 'Chamber', val: chamberFan, set: setChamberFan, fan: 'chamber' },
+            ].map((item) => (
+              <div key={item.fan} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--colors-muted-foreground)]">{item.label}</span>
+                  <span className="tnum font-semibold text-[var(--colors-bg-foreground)]">{item.val}%</span>
+                </div>
+                <SegmentedControl<number>
+                  ariaLabel={`${item.label} fan speed`}
+                  value={item.val}
+                  onChange={(pct) => {
+                    item.set(pct)
+                    void runWithInspect('set_fan', { fan: item.fan, pct })
+                  }}
+                  options={FAN_PRESETS.map((p) => ({ value: p, label: `${p}%` }))}
+                  className="w-full justify-between"
+                />
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2 border-t border-[var(--colors-border-subtle)] pt-4">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[var(--colors-muted-foreground)]">Axis 10 mm</span>
               <button
+                type="button"
                 onClick={() => runWithInspect('home', {})}
-                className="inline-flex items-center gap-1 rounded border border-[#262E3B] bg-[#1A2029] px-2 py-1 text-[11px] text-slate-200 hover:border-amber-500/50"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
               >
-                <Home className="h-3 w-3 text-amber-400" /> G28 Home
+                <Home className="size-3.5" />
+                <span>Home</span>
               </button>
             </div>
             <div className="grid grid-cols-4 gap-1.5 text-xs">
-              <button onClick={() => runWithInspect('move_axis', { axis: 'X', distance_mm: -10 })} className="flex items-center justify-center gap-1 rounded border border-[#262E3B] bg-[#0B0D10] py-1.5 hover:border-slate-500">
-                <ArrowLeft className="h-3 w-3" /> X-
+              <button
+                type="button"
+                onClick={() => runWithInspect('move_axis', { axis: 'X', distance_mm: -10 })}
+                className="flex min-h-[44px] items-center justify-center gap-1 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+              >
+                <ArrowLeft className="size-3.5" /> X-
               </button>
-              <button onClick={() => runWithInspect('move_axis', { axis: 'X', distance_mm: 10 })} className="flex items-center justify-center gap-1 rounded border border-[#262E3B] bg-[#0B0D10] py-1.5 hover:border-slate-500">
-                X+ <ArrowRight className="h-3 w-3" />
+              <button
+                type="button"
+                onClick={() => runWithInspect('move_axis', { axis: 'X', distance_mm: 10 })}
+                className="flex min-h-[44px] items-center justify-center gap-1 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+              >
+                X+ <ArrowRight className="size-3.5" />
               </button>
-              <button onClick={() => runWithInspect('move_axis', { axis: 'Y', distance_mm: 10 })} className="flex items-center justify-center gap-1 rounded border border-[#262E3B] bg-[#0B0D10] py-1.5 hover:border-slate-500">
-                <ArrowUp className="h-3 w-3" /> Y+
+              <button
+                type="button"
+                onClick={() => runWithInspect('move_axis', { axis: 'Y', distance_mm: 10 })}
+                className="flex min-h-[44px] items-center justify-center gap-1 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+              >
+                <ArrowUp className="size-3.5" /> Y+
               </button>
-              <button onClick={() => runWithInspect('move_axis', { axis: 'Y', distance_mm: -10 })} className="flex items-center justify-center gap-1 rounded border border-[#262E3B] bg-[#0B0D10] py-1.5 hover:border-slate-500">
-                Y- <ArrowDown className="h-3 w-3" />
+              <button
+                type="button"
+                onClick={() => runWithInspect('move_axis', { axis: 'Y', distance_mm: -10 })}
+                className="flex min-h-[44px] items-center justify-center gap-1 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+              >
+                Y- <ArrowDown className="size-3.5" />
               </button>
-              <button onClick={() => runWithInspect('move_axis', { axis: 'Z', distance_mm: -10 })} className="col-span-2 flex items-center justify-center gap-1 rounded border border-[#262E3B] bg-[#0B0D10] py-1.5 hover:border-slate-500">
-                Bed Up (-Z 10)
+              <button
+                type="button"
+                onClick={() => runWithInspect('move_axis', { axis: 'Z', distance_mm: -10 })}
+                className="col-span-2 flex min-h-[44px] items-center justify-center rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+              >
+                Bed Up
               </button>
-              <button onClick={() => runWithInspect('move_axis', { axis: 'Z', distance_mm: 10 })} className="col-span-2 flex items-center justify-center gap-1 rounded border border-[#262E3B] bg-[#0B0D10] py-1.5 hover:border-slate-500">
-                Bed Down (+Z 10)
+              <button
+                type="button"
+                onClick={() => runWithInspect('move_axis', { axis: 'Z', distance_mm: 10 })}
+                className="col-span-2 flex min-h-[44px] items-center justify-center rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+              >
+                Bed Down
               </button>
             </div>
           </div>
         </section>
 
-        {/* AMS 3H Drying + PLA Interlock */}
-        <section className="space-y-3 rounded-xl border border-[#262E3B] bg-[#13171D] p-4 lg:col-span-4">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> AMS 3H Drying & Safety Guard
+        {/* AMS 3H Drying & PLA Guard */}
+        <section className="space-y-4 rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-5">
+          <h2 className="text-sm font-semibold text-[var(--colors-bg-foreground)]">AMS 3H Drying</h2>
+
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-[var(--colors-muted-foreground)]">Zone</div>
+            <SegmentedControl<number>
+              ariaLabel="Drying zone"
+              value={dryZone}
+              onChange={setDryZone}
+              options={[
+                { value: 1, label: 'Zone 1 (S1-5,7,9)' },
+                { value: 0, label: 'Zone 0 (S6,S8)' },
+              ]}
+            />
           </div>
-          <p className="text-[11px] text-slate-400">
-            Enforces automatic PLA softening guard: blocks ≥ 55 °C if any PLA spool shares the heated zone.
-          </p>
-          <div className="grid grid-cols-3 gap-2 text-xs">
-            <label className="space-y-1">
-              <span className="text-slate-400">Zone</span>
-              <select
-                value={dryZone}
-                onChange={(e) => setDryZone(Number(e.target.value))}
-                className="w-full rounded border border-[#262E3B] bg-[#0B0D10] px-2 py-1 text-slate-100"
-              >
-                <option value={1}>Zone 1 (S1-5,7,9)</option>
-                <option value={0}>Zone 0 (S6,S8)</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Temp °C</span>
-              <input
-                type="number"
-                min={35}
-                max={85}
-                value={dryTemp}
-                onChange={(e) => setDryTemp(Number(e.target.value))}
-                className="mono-num w-full rounded border border-[#262E3B] bg-[#0B0D10] px-2 py-1 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Hours</span>
-              <input
-                type="number"
-                min={1}
-                max={72}
-                value={dryHours}
-                onChange={(e) => setDryHours(Number(e.target.value))}
-                className="mono-num w-full rounded border border-[#262E3B] bg-[#0B0D10] px-2 py-1 text-slate-100"
-              />
-            </label>
+
+          <div className="grid grid-cols-2 gap-3">
+            <DsStepper label="Target" value={dryTemp} min={35} max={85} step={5} unit="°C" onChange={setDryTemp} />
+            <DsStepper label="Duration" value={dryHours} min={1} max={72} step={1} unit="h" onChange={setDryHours} />
           </div>
-          <div className="flex gap-2 pt-1">
+
+          <div className="flex flex-wrap gap-2">
             <button
+              type="button"
+              onClick={() => {
+                setDryZone(1)
+                setDryTemp(65)
+                setDryHours(8)
+              }}
+              className="tnum min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
+            >
+              PETG 65°C · 8h
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDryZone(0)
+                setDryTemp(75)
+                setDryHours(18)
+              }}
+              className="tnum min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
+            >
+              TPU 75°C · 18h
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
               onClick={() =>
                 runWithInspect('ams_drying', {
                   ams_id: 32,
@@ -243,28 +258,32 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
                   mode: 1,
                 })
               }
-              className="flex-1 rounded bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+              className="min-h-[44px] flex-1 rounded-[var(--radius-radius-md)] bg-[var(--colors-primary)] px-4 text-xs font-medium text-[var(--colors-primary-foreground)] transition-[background-color] duration-100 hover:bg-[var(--colors-primary-hover)] lg:min-h-[36px]"
             >
-              Start Dry Cycle
+              Start Dry
             </button>
             <button
-              onClick={() => onAction('ams_drying', { ams_id: 32, mode: 0 }, dryRunMode)}
-              className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300"
+              type="button"
+              onClick={() => onAction('ams_drying', { ams_id: 32, mode: 0 }, effectiveDryRun)}
+              className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-accent)] px-4 text-xs font-medium text-[var(--colors-accent-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[36px]"
             >
               Stop
             </button>
           </div>
 
-          <div className="border-t border-[#262E3B] pt-2">
-            <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
-              <Code2 className="h-3.5 w-3.5" /> Last MQTT Payload Preview
-            </div>
-            <pre className="mono-num max-h-40 overflow-auto rounded border border-[#262E3B] bg-[#0B0D10] p-2 text-[11px] text-emerald-300">
-              {inspectorJson || '// Click any control above with Dry-Run checked to inspect exact MQTT JSON.'}
-            </pre>
-          </div>
+          <p className="text-xs text-[var(--colors-muted-foreground)]">
+            PLA thermal guard blocks drying at or above 55°C.
+          </p>
         </section>
       </div>
+
+      {/* MQTT Payload Preview */}
+      <section className="space-y-2">
+        <h2 className="text-sm font-semibold text-[var(--colors-bg-foreground)]">Payload</h2>
+        <pre className="tnum max-h-48 overflow-auto rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4 font-mono text-xs text-[var(--colors-bg-foreground)]">
+          {inspectorJson || '// Trigger any control in Dry-Run to inspect its JSON payload.'}
+        </pre>
+      </section>
     </div>
   )
 }
