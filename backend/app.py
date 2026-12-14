@@ -11,9 +11,17 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend.config import FRONTEND_DIST_DIR, MEDIA_CACHE_DIR, ensure_data_dirs, resolve_printer_credentials
+from backend.config import (
+    FRONTEND_DIST_DIR,
+    MEDIA_CACHE_DIR,
+    ensure_data_dirs,
+    resolve_printer_credentials,
+    resolve_slicer_import,
+    sanitize_value,
+)
 from backend.protocol.camera_service import CameraService
 from backend.protocol.commands import SafetyInterlockError
+from backend.protocol.discovery import discover_printers, test_mqtt_connection
 from backend.protocol.ftps_client import upload_file_ftps
 from backend.protocol.hms_decoder import HMSDecoder
 from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
@@ -23,14 +31,23 @@ from backend.studio_bridge import StudioBridge
 
 
 class PrinterCreateRequest(BaseModel):
-    id: str = Field(min_length=2, max_length=64)
+    id: str = Field(default="", max_length=64)
     name: str = Field(min_length=1, max_length=80)
     model: str = Field(default="H3C", min_length=2, max_length=20)
     ip: str = Field(min_length=7, max_length=64)
     serial: str = Field(default="")
     cred_source: str = Field(default="custom")
     access_code: str = Field(default="")
+    import_id: str = Field(default="")
     enabled: bool = Field(default=True)
+
+
+class TestConnectionRequest(BaseModel):
+    ip: str = Field(min_length=1, max_length=64)
+    model: str = Field(default="H3C", max_length=20)
+    serial: str = Field(default="")
+    access_code: str = Field(default="")
+    import_id: str = Field(default="")
 
 
 class CommandRequest(BaseModel):
@@ -100,13 +117,39 @@ def create_app(
             "printers_count": len(store.list_printers()),
         }
 
+    @app.get("/api/onboarding/discover")
+    def onboarding_discover() -> dict[str, Any]:
+        return discover_printers()
+
+    @app.post("/api/onboarding/test-connection")
+    def onboarding_test_connection(body: TestConnectionRequest) -> dict[str, Any]:
+        sn = body.serial.strip()
+        code = body.access_code.strip()
+        if body.import_id:
+            imported = resolve_slicer_import(body.import_id)
+            if imported:
+                sn, code, _ = imported
+        res = test_mqtt_connection(body.ip, sn, code, model=body.model)
+        return sanitize_value(res, serial=sn, access_code=code)
+
     @app.get("/api/printers")
     def list_printers() -> dict[str, Any]:
         return {"printers": manager.get_all_snapshots()}
 
     @app.post("/api/printers")
     def add_printer(body: PrinterCreateRequest) -> dict[str, Any]:
-        rec = store.upsert_printer(body.model_dump())
+        data = body.model_dump()
+        import_id = data.pop("import_id", "")
+        if import_id:
+            imported = resolve_slicer_import(import_id)
+            if imported is None:
+                raise HTTPException(status_code=404, detail="Selected slicer printer configuration was not found")
+            data["serial"] = imported[0]
+            data["cred_source"] = "bambu_studio_conf"
+        if not data.get("id", "").strip():
+            base = "".join(ch.lower() if ch.isalnum() else "-" for ch in data["name"]).strip("-")
+            data["id"] = base[:40] or "printer-1"
+        rec = store.upsert_printer(data)
         if rec.get("enabled"):
             manager.start_printer(store.get_printer(rec["id"], include_secrets=True))
         return {"printer": manager.get_snapshot(rec["id"]) or rec}

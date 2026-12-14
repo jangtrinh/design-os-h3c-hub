@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -101,32 +102,22 @@ class HubStorage:
             )
 
     def seed_defaults(self) -> None:
-        """Seed main H3C printer and non-RFID Slot 3 initial manual estimate if missing."""
+        """Optionally seed local dev printer when BAMBU_HUB_AUTO_SEED=1; fresh clones stay empty."""
+        if os.environ.get("BAMBU_HUB_AUTO_SEED") != "1":
+            return
         with self._conn() as con:
             row = con.execute("SELECT id FROM printers WHERE id = 'h3c-main'").fetchone()
             if row is None:
                 ip, _ = discover_h3c_lan_ip()
                 conf = read_bambu_studio_conf_credentials()
-                serial = conf[0] if conf else ""
-                con.execute(
-                    """
-                    INSERT INTO printers (id, name, model, ip, serial, cred_source, custom_access_code, enabled, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-                    """,
-                    ("h3c-main", "Bambu Lab H3C", "H3C", ip, serial, "bambu_studio_conf", "", utc_now_iso()),
-                )
-
-            slot3 = con.execute(
-                "SELECT ui_slot FROM manual_spools WHERE printer_id = 'h3c-main' AND ams_id = '32' AND ui_slot = 3"
-            ).fetchone()
-            if slot3 is None:
-                con.execute(
-                    """
-                    INSERT INTO manual_spools (printer_id, ams_id, ui_slot, remain_g, total_g, color_hex, material, note, updated_at)
-                    VALUES ('h3c-main', '32', 3, 379, 1000, '#FFFFFF', 'PETG Basic', ?, ?)
-                    """,
-                    ("Estimated remaining after NodeStack V19.5.1 P1 (620.54 g used)", utc_now_iso()),
-                )
+                if ip and conf:
+                    con.execute(
+                        """
+                        INSERT INTO printers (id, name, model, ip, serial, cred_source, custom_access_code, enabled, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                        """,
+                        ("h3c-main", "Bambu Lab H3C", "H3C", ip, conf[0], "bambu_studio_conf", "", utc_now_iso()),
+                    )
 
     def list_printers(self, include_secrets: bool = False) -> list[dict[str, Any]]:
         with self._conn() as con:

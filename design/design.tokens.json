@@ -405,11 +405,11 @@
   "typography": {
     "font-family-display": {
       "$type": "fontFamily",
-      "$value": "Playfair Display, Georgia, serif"
+      "$value": "Nunito, -apple-system, BlinkMacSystemFont, sans-serif"
     },
     "font-family-sans": {
       "$type": "fontFamily",
-      "$value": "Inter, -apple-system, BlinkMacSystemFont, sans-serif"
+      "$value": "Nunito, -apple-system, BlinkMacSystemFont, sans-serif"
     },
     "font-size-body": {
       "$type": "dimension",

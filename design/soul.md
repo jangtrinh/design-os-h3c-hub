@@ -29,6 +29,7 @@ _Declared stance for `Bambu Hub`, inheriting `Ổi Browser (oi-browser)` warm-pa
 ## Always
 
 - Always use Ổi Browser's warm-paper palette (`#ffffff` bg, `#fcfcfb` canvas, `#f7f6f4` surface/card, `#f1f0ec` surface-hover, `#e6e4e0` border, `#18181b` ink, `#52525b` muted ink, `#b9382c` Guava Coral primary, `#15803d` Guava Leaf green dot, `#b45309` warning, `#b91c1c` destructive, `#1d4ed8` info).
+- Always use **Nunito** as the single font family across every surface (headings, brand mark, body copy, tabular telemetry, controls, and payload JSON).
 - Always express state with a `6px` micro-dot (`size-1.5 rounded-full`) + plain `text-xs text-[var(--color-muted-foreground)]` label (`tabular-nums` on telemetry values).
 - Always pair unboxed section titles with concise 1–2 word labels and enforce Single Source of Display on every screen.
 - Always maintain >= 4.5:1 contrast for body/label text and >= 3:1 for large text/icons, plus `>= 44px` touch targets below `1024px`.
@@ -40,6 +41,6 @@ _Declared stance for `Bambu Hub`, inheriting `Ổi Browser (oi-browser)` warm-pa
 ## Evidence pointers
 
 - `design/tokens.json` — Sealed Ổi Browser palette, typography, spacing, radius, and duration tokens (`75` tokens, `15/15` AA pairs)
-- `frontend/src/index.css` — Tailwind v4 `@theme` bindings and local `Oi-Sans.woff2` (`Inter`) font face
+- `frontend/src/index.css` — Tailwind v4 `@theme` bindings and local bundled `Nunito` variable `.woff2` subsets (`400..800`)
 - `frontend/src/components/ui.tsx` — Shared DS primitives (`StatusDot`, `SegmentedControl`, `DsSelect`, `DsStepper`, `DsDialog`, `stripStatusEmoji`)
 - `frontend/src/components/SidebarShell.tsx` — Right-hand Navigation Dock (`260px` desktop, collapsible) and slim `< 1024px` header

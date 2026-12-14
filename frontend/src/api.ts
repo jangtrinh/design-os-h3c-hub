@@ -4,10 +4,12 @@ import type {
   CameraStatus,
   CommandResult,
   MediaFile,
+  OnboardingDiscoverResponse,
   PrinterSnapshot,
   PrintLogRow,
   StudioPlatesResponse,
   TelemetrySample,
+  TestConnectionResponse,
 } from './types'
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -30,14 +32,28 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getPrinters: () => requestJson<{ printers: PrinterSnapshot[] }>('/api/printers'),
+  discoverPrinters: () =>
+    requestJson<OnboardingDiscoverResponse>('/api/onboarding/discover'),
+  testConnection: (body: {
+    ip: string
+    model?: string
+    serial?: string
+    access_code?: string
+    import_id?: string
+  }) =>
+    requestJson<TestConnectionResponse>('/api/onboarding/test-connection', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   addPrinter: (body: {
-    id: string
+    id?: string
     name: string
     model: string
     ip: string
-    serial: string
+    serial?: string
     cred_source: string
-    access_code: string
+    access_code?: string
+    import_id?: string
   }) =>
     requestJson<{ printer: PrinterSnapshot }>('/api/printers', {
       method: 'POST',
@@ -80,7 +96,10 @@ export const api = {
       `/api/printers/${encodeURIComponent(id)}/media?media_type=${mediaType}`,
     ),
   getStudioCatalog: () =>
-    requestJson<{ products: Array<{ id: string; sku: string; name: string }> }>('/api/studio/catalog'),
+    requestJson<{
+      studio_configured?: boolean
+      products: Array<{ id: string; sku: string; name: string }>
+    }>('/api/studio/catalog'),
   getStudioPlates: (product: string, variant?: string, printerId = 'h3c-main') => {
     const q = new URLSearchParams({ product, printer_id: printerId })
     if (variant) q.set('variant', variant)

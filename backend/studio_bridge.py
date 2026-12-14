@@ -31,8 +31,10 @@ class StudioBridge:
     def get_catalog(self) -> dict[str, Any]:
         path = self.root / "CATALOG.json"
         if not path.is_file():
-            return {"studio": "H3C Print Studio", "product_count": 0, "products": []}
-        return json.loads(path.read_text(encoding="utf-8"))
+            return {"studio": "H3C Print Studio", "studio_configured": False, "product_count": 0, "products": []}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["studio_configured"] = True
+        return data
 
     def get_printers_config(self) -> dict[str, Any]:
         path = self.root / "machine" / "printers.yaml"
@@ -184,6 +186,16 @@ class StudioBridge:
     ) -> dict[str, Any]:
         product_dir = self.root / "products" / product_id
         plan_path = product_dir / "print" / "h3c-print-plan.json"
+        if not self.root.is_dir():
+            return {
+                "studio_configured": False,
+                "product_id": product_id,
+                "sku": "",
+                "version": "",
+                "variants": [],
+                "selected_variant": None,
+                "plates": [],
+            }
         if not plan_path.is_file():
             raise FileNotFoundError(f"No h3c-print-plan.json found for product '{product_id}'")
 

@@ -1,6 +1,6 @@
 ---
 name: bambu-hub
-inherited_from: /Users/jangtrinh/Products/berry-browser/DESIGN.md
+inherited_from: Oi Browser DESIGN.md (adapted to Nunito)
 colors:
   bg: "#ffffff"
   bg-foreground: "#18181b"
@@ -47,8 +47,8 @@ colors:
   input: "#e4e4e7"
   ring: "#b9382c"
 typography:
-  font-family-sans: "Inter, -apple-system, BlinkMacSystemFont, sans-serif"
-  font-family-display: "Playfair Display, Georgia, serif"
+  font-family-sans: "Nunito, -apple-system, BlinkMacSystemFont, sans-serif"
+  font-family-display: "Nunito, -apple-system, BlinkMacSystemFont, sans-serif"
   font-size-xs: "11px"
   font-size-small: "12px"
   font-size-caption: "13px"
@@ -83,5 +83,6 @@ Single Source of Truth in [`design/design.tokens.json`](design/design.tokens.jso
 
 ## Core Rules
 - **Warm-paper light theme:** `#fcfcfb` canvas, `#ffffff` clean surfaces, `#f7f6f4` recessed containers, `#e6e4e0` / `#e4e4e7` hairlines, `#18181b` ink, `#b9382c` Guava Coral primary.
+- **Single font (`Nunito`):** 100% of UI surfaces (brand mark, headings, body, tabular numbers, controls, and payload viewers) use local bundled `Nunito` with `tabular-nums`.
 - **Right-Hand Sidebar Shell:** Navigation and printer selector live in the right-hand dock (`260px` desktop, collapsible), keeping main operational views uncluttered.
 - **Single Source of Display:** Each live telemetry reading, button, and state label renders once per screen with `tabular-nums` and `6px` status micro-dots instead of redundant badges or card-in-card nesting.

@@ -29,6 +29,8 @@ function mapReadiness(plate: StudioPlate): { kind: StatusKind; label: string } {
 
 export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
   const [products, setProducts] = useState<Array<{ id: string; sku: string; name: string }>>([])
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
+  const [studioConfigured, setStudioConfigured] = useState<boolean | undefined>(undefined)
   const [selectedProduct, setSelectedProduct] = useState('nodestack-service-pack-v19')
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>(undefined)
   const [data, setData] = useState<StudioPlatesResponse | null>(null)
@@ -37,15 +39,72 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
   const [payloadPreview, setPayloadPreview] = useState<string>('')
 
   useEffect(() => {
-    api.getStudioCatalog().then((c) => setProducts(c.products || [])).catch(() => {})
+    let active = true
+    api
+      .getStudioCatalog()
+      .then((c) => {
+        if (!active) return
+        const list = c.products || []
+        setProducts(list)
+        setStudioConfigured(c.studio_configured)
+        if (list.length > 0) {
+          setSelectedProduct((cur) => (list.some((p) => p.id === cur) ? cur : list[0].id))
+        }
+        setCatalogLoaded(true)
+      })
+      .catch(() => {
+        if (!active) return
+        setStudioConfigured(false)
+        setCatalogLoaded(true)
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
   useEffect(() => {
+    if (!catalogLoaded) return
+    let active = true
     api
       .getStudioPlates(selectedProduct, selectedVariant, printer.id)
-      .then((res) => setData(res))
-      .catch((e) => onNotify('warn', e instanceof Error ? e.message : 'Unable to load product plates'))
-  }, [selectedProduct, selectedVariant, printer.id, printer.last_seen, onNotify])
+      .then((res) => {
+        if (!active) return
+        setData(res)
+      })
+      .catch((e) => {
+        if (!active) return
+        if (studioConfigured === false || products.length === 0) {
+          setData({
+            studio_configured: false,
+            product_id: selectedProduct,
+            sku: '',
+            version: '',
+            variants: [],
+            selected_variant: null,
+            plates: [],
+          })
+          return
+        }
+        onNotify('warn', e instanceof Error ? e.message : 'Unable to load product plates')
+      })
+    return () => {
+      active = false
+    }
+  }, [
+    catalogLoaded,
+    studioConfigured,
+    products.length,
+    selectedProduct,
+    selectedVariant,
+    printer.id,
+    printer.last_seen,
+    onNotify,
+  ])
+
+  const isStudioEmpty = Boolean(
+    (data && data.studio_configured === false) ||
+      (products.length === 0 && data && data.plates.length === 0),
+  )
 
   const handleLaunch = async (dryRun: boolean) => {
     if (!launchPlate || !data?.selected_variant) return
@@ -82,99 +141,107 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
           Queue
         </h1>
 
-        <div className="grid w-full grid-cols-1 gap-2.5 sm:w-auto sm:grid-cols-2">
-          <DsSelect
-            label="Product"
-            value={selectedProduct}
-            options={
-              products.length
-                ? products.map((p) => ({ value: p.id, label: `${p.sku} — ${p.id}` }))
-                : [{ value: selectedProduct, label: selectedProduct }]
-            }
-            onChange={(val) => {
-              setSelectedProduct(val)
-              setSelectedVariant(undefined)
-            }}
-            className="sm:w-56"
-          />
-
-          {data && data.variants.length > 0 && (
+        {!isStudioEmpty && (products.length > 0 || (data && data.plates.length > 0)) && (
+          <div className="grid w-full grid-cols-1 gap-2.5 sm:w-auto sm:grid-cols-2">
             <DsSelect
-              label="3MF Variant"
-              value={data.selected_variant?.id || data.variants[0].id}
-              options={data.variants.map((v) => ({
-                value: v.id,
-                label: `${v.filename} (${v.size_mb} MB)`,
-              }))}
-              onChange={(val) => setSelectedVariant(val)}
-              className="sm:w-64"
+              label="Product"
+              value={selectedProduct}
+              options={
+                products.length
+                  ? products.map((p) => ({ value: p.id, label: `${p.sku} — ${p.id}` }))
+                  : [{ value: selectedProduct, label: selectedProduct }]
+              }
+              onChange={(val) => {
+                setSelectedProduct(val)
+                setSelectedVariant(undefined)
+              }}
+              className="sm:w-56"
             />
-          )}
-        </div>
+
+            {data && data.variants.length > 0 && (
+              <DsSelect
+                label="3MF Variant"
+                value={data.selected_variant?.id || data.variants[0].id}
+                options={data.variants.map((v) => ({
+                  value: v.id,
+                  label: `${v.filename} (${v.size_mb} MB)`,
+                }))}
+                onChange={(val) => setSelectedVariant(val)}
+                className="sm:w-64"
+              />
+            )}
+          </div>
+        )}
       </div>
 
-      {data && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {data.plates.map((plate) => {
-            const st = mapReadiness(plate)
-            return (
-              <article
-                key={plate.plate_index}
-                className="flex flex-col justify-between rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h2 className="tnum break-words text-sm font-semibold text-[var(--colors-bg-foreground)]">
-                        P{plate.plate_index} · {plate.name}
-                      </h2>
-                      <div className="tnum mt-0.5 text-xs text-[var(--colors-muted-foreground)]">
-                        {plate.weight_grams.toFixed(1)} g · {plate.prediction_human} · {plate.brim}
+      {isStudioEmpty ? (
+        <div className="rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-6 text-sm text-[var(--colors-muted-foreground)]">
+          No local 3MF studio library attached. Set BAMBU_STUDIO_REPO to a folder containing CATALOG.json to stage multi-plate projects here — telemetry, controls, and media work normally without it.
+        </div>
+      ) : (
+        data && (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {data.plates.map((plate) => {
+              const st = mapReadiness(plate)
+              return (
+                <article
+                  key={plate.plate_index}
+                  className="flex flex-col justify-between rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-4"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="tnum break-words text-sm font-semibold text-[var(--colors-bg-foreground)]">
+                          P{plate.plate_index} · {plate.name}
+                        </h2>
+                        <div className="tnum mt-0.5 text-xs text-[var(--colors-muted-foreground)]">
+                          {plate.weight_grams.toFixed(1)} g · {plate.prediction_human} · {plate.brim}
+                        </div>
+                      </div>
+                      <StatusDot kind={st.kind} label={st.label} className="shrink-0" />
+                    </div>
+
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={plate.thumb_url}
+                        alt={plate.name}
+                        className="size-20 shrink-0 rounded-[var(--radius-radius-md)] bg-[var(--colors-surface)] object-contain"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                        {plate.readiness.matches.map((m, idx) => (
+                          <div key={idx} className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1.5 text-[var(--colors-bg-foreground)]">
+                              <SwatchDot color={m.color} />
+                              <span className="tnum">{m.need_g}g</span>
+                            </span>
+                            <span className="tnum text-[var(--colors-muted-foreground)]">
+                              {m.best_slot ? `S${m.best_slot} · ${m.best_slot_avail_g ?? '?'}g` : 'No match'}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
-                    <StatusDot kind={st.kind} label={st.label} className="shrink-0" />
                   </div>
 
-                  <div className="flex items-start gap-3">
-                    <img
-                      src={plate.thumb_url}
-                      alt={plate.name}
-                      className="size-20 shrink-0 rounded-[var(--radius-radius-md)] bg-[var(--colors-surface)] object-contain"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1.5 text-xs">
-                      {plate.readiness.matches.map((m, idx) => (
-                        <div key={idx} className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-[var(--colors-bg-foreground)]">
-                            <SwatchDot color={m.color} />
-                            <span className="tnum">{m.need_g}g</span>
-                          </span>
-                          <span className="tnum text-[var(--colors-muted-foreground)]">
-                            {m.best_slot ? `S${m.best_slot} · ${m.best_slot_avail_g ?? '?'}g` : 'No match'}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
+                  <div className="mt-4 flex justify-end border-t border-[var(--colors-border-subtle)] pt-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLaunchPlate(plate)
+                        setBedConfirmed(false)
+                        setPayloadPreview('')
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] transition-[background-color] duration-100 hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
+                    >
+                      <Rocket className="size-3.5 text-[var(--colors-primary)]" />
+                      <span>{printer.control_mode === 'read_only_cloud' ? 'Stage' : 'Print'}</span>
+                    </button>
                   </div>
-                </div>
-
-                <div className="mt-4 flex justify-end border-t border-[var(--colors-border-subtle)] pt-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLaunchPlate(plate)
-                      setBedConfirmed(false)
-                      setPayloadPreview('')
-                    }}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-3.5 text-xs font-medium text-[var(--colors-bg-foreground)] transition-[background-color] duration-100 hover:bg-[var(--colors-surface-hover)] lg:min-h-[32px]"
-                  >
-                    <Rocket className="size-3.5 text-[var(--colors-primary)]" />
-                    <span>{printer.control_mode === 'read_only_cloud' ? 'Stage' : 'Print'}</span>
-                  </button>
-                </div>
-              </article>
-            )
-          })}
-        </div>
+                </article>
+              )
+            })}
+          </div>
+        )
       )}
 
       <DsDialog
@@ -214,7 +281,7 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
             </button>
 
             {payloadPreview && (
-              <pre className="tnum max-h-44 overflow-auto rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4 font-mono text-xs text-[var(--colors-bg-foreground)]">
+              <pre className="tnum max-h-44 overflow-auto rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4 text-xs text-[var(--colors-bg-foreground)]">
                 {payloadPreview}
               </pre>
             )}

@@ -280,7 +280,7 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
       {/* MQTT Payload Preview */}
       <section className="space-y-2">
         <h2 className="text-sm font-semibold text-[var(--colors-bg-foreground)]">Payload</h2>
-        <pre className="tnum max-h-48 overflow-auto rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4 font-mono text-xs text-[var(--colors-bg-foreground)]">
+        <pre className="tnum max-h-48 overflow-auto rounded-[var(--radius-radius-lg)] bg-[var(--colors-surface)] p-4 text-xs text-[var(--colors-bg-foreground)]">
           {inspectorJson || '// Trigger any control in Dry-Run to inspect its JSON payload.'}
         </pre>
       </section>

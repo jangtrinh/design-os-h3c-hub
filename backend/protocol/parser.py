@@ -195,6 +195,7 @@ def parse_printer_snapshot(
     model = (printer_record.get("model") or "H3C").upper()
     caps = get_model_capabilities(model)
     serial = str(printer_record.get("serial") or "")
+    serial_masked = mask_serial(serial) if serial else str(printer_record.get("serial_masked") or "***")
     overrides = manual_overrides or {}
 
     if not raw_print:
@@ -203,7 +204,7 @@ def parse_printer_snapshot(
             "name": printer_record["name"],
             "model": model,
             "ip": printer_record["ip"],
-            "serial_masked": mask_serial(serial),
+            "serial_masked": serial_masked,
             "connected": connected,
             "online": False,
             "last_seen": last_seen_iso,
@@ -423,7 +424,7 @@ def parse_printer_snapshot(
         "name": printer_record["name"],
         "model": model,
         "ip": printer_record["ip"],
-        "serial_masked": mask_serial(serial),
+        "serial_masked": serial_masked,
         "connected": connected,
         "online": connected,
         "last_seen": last_seen_iso,

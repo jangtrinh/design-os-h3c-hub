@@ -149,7 +149,7 @@ export function HistoryHmsView({ printer }: HistoryHmsViewProps) {
                 <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs">
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-[var(--colors-bg-foreground)]">{a.action}</span>
+                      <span className="tnum font-semibold text-[var(--colors-bg-foreground)]">{a.action}</span>
                       <StatusDot
                         kind={a.status === 'ok' ? 'ok' : a.status === 'dry_run' ? 'warn' : 'err'}
                         label={a.status}

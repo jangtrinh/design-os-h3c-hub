@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import {
   Activity,
   Film,
@@ -12,8 +12,8 @@ import {
   Sliders,
 } from 'lucide-react'
 import type { PrinterSnapshot } from '../types'
-import { api } from '../api'
-import { DsDialog, DsSelect, StatusDot, type StatusKind } from './ui'
+import { OnboardingView } from './OnboardingView'
+import { DsDialog, StatusDot, type StatusKind } from './ui'
 
 export type TabKey = 'overview' | 'controls' | 'queue' | 'media' | 'history'
 
@@ -26,23 +26,11 @@ interface SidebarShellProps {
   wsConnected: boolean
   onRefresh: () => Promise<void>
   onNotify: (kind: 'ok' | 'warn' | 'err', msg: string) => void
-  onPrinterAdded: () => Promise<void>
+  onAddedPrinter: (printer: PrinterSnapshot) => void
   unlockOpen: boolean
   onSetUnlockOpen: (open: boolean) => void
   children: ReactNode
 }
-
-const MODEL_OPTIONS = [
-  { value: 'H3C', label: 'Bambu Lab H3C' },
-  { value: 'A2L', label: 'Bambu Lab A2L' },
-  { value: 'H2D', label: 'Bambu Lab H2D' },
-  { value: 'H2DPRO', label: 'Bambu Lab H2D Pro' },
-  { value: 'X2D', label: 'Bambu Lab X2D' },
-  { value: 'P2S', label: 'Bambu Lab P2S' },
-  { value: 'P1S', label: 'Bambu Lab P1S' },
-  { value: 'X1C', label: 'Bambu Lab X1C' },
-  { value: 'A1', label: 'Bambu Lab A1' },
-]
 
 export function SidebarShell({
   tab,
@@ -53,7 +41,7 @@ export function SidebarShell({
   wsConnected,
   onRefresh,
   onNotify,
-  onPrinterAdded,
+  onAddedPrinter,
   unlockOpen,
   onSetUnlockOpen,
   children,
@@ -63,20 +51,6 @@ export function SidebarShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [form, setForm] = useState({
-    id: '',
-    name: '',
-    model: 'A2L',
-    ip: '',
-    serial: '',
-    access_code: '',
-  })
-
-  const idSlug = useId()
-  const nameId = useId()
-  const ipId = useId()
-  const serialId = useId()
-  const codeId = useId()
 
   const navItems: Array<{ key: TabKey; label: string; icon: typeof Activity; alertDot?: boolean }> = [
     { key: 'overview', label: 'Overview', icon: Activity },
@@ -108,22 +82,6 @@ export function SidebarShell({
       onNotify('err', e instanceof Error ? e.message : 'Refresh failed')
     } finally {
       setRefreshing(false)
-    }
-  }
-
-  const handleAdd = async (ev: React.FormEvent) => {
-    ev.preventDefault()
-    try {
-      await api.addPrinter({
-        ...form,
-        cred_source: form.access_code ? 'custom' : 'bambu_studio_conf',
-      })
-      await onPrinterAdded()
-      setAddOpen(false)
-      setForm({ id: '', name: '', model: 'A2L', ip: '', serial: '', access_code: '' })
-      onNotify('ok', 'Printer added.')
-    } catch (e) {
-      onNotify('err', e instanceof Error ? e.message : 'Failed to add printer')
     }
   }
 
@@ -345,108 +303,17 @@ export function SidebarShell({
       </DsDialog>
 
       {/* Add Printer Dialog */}
-      <DsDialog open={addOpen} title="Add Printer" onClose={() => setAddOpen(false)} maxWidthClass="max-w-md">
-        <form onSubmit={handleAdd} className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor={idSlug} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
-                Printer ID
-              </label>
-              <input
-                id={idSlug}
-                required
-                autoComplete="off"
-                value={form.id}
-                onChange={(e) => setForm({ ...form, id: e.target.value })}
-                placeholder="a2l-desk"
-                className="min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
-              />
-            </div>
-
-            <DsSelect
-              label="Model"
-              value={form.model}
-              options={MODEL_OPTIONS}
-              onChange={(model) => setForm({ ...form, model })}
-            />
-
-            <div className="sm:col-span-2">
-              <label htmlFor={nameId} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
-                Display Name
-              </label>
-              <input
-                id={nameId}
-                required
-                autoComplete="off"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="Bambu Lab A2L"
-                className="min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor={ipId} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
-                LAN IP
-              </label>
-              <input
-                id={ipId}
-                required
-                inputMode="decimal"
-                autoComplete="off"
-                value={form.ip}
-                onChange={(e) => setForm({ ...form, ip: e.target.value })}
-                placeholder="192.168.1.50"
-                className="tnum min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
-              />
-            </div>
-
-            <div>
-              <label htmlFor={serialId} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
-                Serial
-              </label>
-              <input
-                id={serialId}
-                autoComplete="off"
-                value={form.serial}
-                onChange={(e) => setForm({ ...form, serial: e.target.value })}
-                placeholder="Optional"
-                className="tnum min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
-              />
-            </div>
-
-            <div className="sm:col-span-2">
-              <label htmlFor={codeId} className="mb-1 block text-xs font-medium text-[var(--colors-muted-foreground)]">
-                LAN Access Code
-              </label>
-              <input
-                id={codeId}
-                type="password"
-                autoComplete="off"
-                value={form.access_code}
-                onChange={(e) => setForm({ ...form, access_code: e.target.value })}
-                placeholder="8-character code"
-                className="tnum min-h-[44px] w-full rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-3 text-base text-[var(--colors-bg-foreground)] lg:min-h-[36px] lg:text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setAddOpen(false)}
-              className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-4 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[36px]"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="min-h-[44px] rounded-[var(--radius-radius-md)] bg-[var(--colors-primary)] px-4 text-xs font-medium text-[var(--colors-primary-foreground)] hover:bg-[var(--colors-primary-hover)] lg:min-h-[36px]"
-            >
-              Save printer
-            </button>
-          </div>
-        </form>
+      <DsDialog open={addOpen} title="Add Printer" onClose={() => setAddOpen(false)} maxWidthClass="max-w-2xl">
+        <OnboardingView
+          variant="dialog"
+          hasExistingPrinter={printers.length > 0}
+          onConnected={(p) => {
+            onAddedPrinter(p)
+            setAddOpen(false)
+          }}
+          onCancel={() => setAddOpen(false)}
+          onNotify={onNotify}
+        />
       </DsDialog>
     </div>
   )

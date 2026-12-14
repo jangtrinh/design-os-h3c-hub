@@ -256,6 +256,7 @@ export interface StudioPlate {
 }
 
 export interface StudioPlatesResponse {
+  studio_configured?: boolean
   product_id: string
   sku: string
   version: string
@@ -294,4 +295,37 @@ export interface CameraStatus {
   resolution: string | null
   timelapse_path: string | null
   hint: string | null
+}
+
+export interface DiscoveredPrinter {
+  import_id: string
+  source: string
+  name: string
+  model: string
+  ip: string
+  serial_masked: string
+  cred_source: 'bambu_studio_conf' | 'custom'
+  has_access_code: boolean
+}
+
+export interface OnboardingDiscoverResponse {
+  candidates: DiscoveredPrinter[]
+  active_studio_ips: string[]
+}
+
+export interface TestConnectionResponse {
+  ok: boolean
+  status:
+    | 'connected'
+    | 'auth_failed'
+    | 'unreachable'
+    | 'serial_mismatch'
+    | 'missing_credentials'
+    | 'invalid_ip'
+  message: string
+  control_mode?: string
+  rtsp_enabled?: boolean
+  gcode_state?: string
+  nozzle_c?: number | null
+  bed_c?: number | null
 }
