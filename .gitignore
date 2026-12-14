@@ -5,6 +5,7 @@ frontend/dist/
 __pycache__/
 *.pyc
 .pytest_cache/
+*.egg-info/
 *.db
 *.log
 .env

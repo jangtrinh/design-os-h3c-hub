@@ -10,15 +10,17 @@ if [ -f .env ]; then
   set +a
 fi
 
-if [ ! -x ".venv/bin/python" ] || [ ! -x ".venv/bin/uvicorn" ]; then
+if [ ! -x ".venv/bin/python" ] || [ ! -x ".venv/bin/uvicorn" ] || [ ! -x ".venv/bin/bambu-hub" ]; then
   if command -v uv >/dev/null 2>&1; then
     echo "Bootstrapping .venv with uv..."
     [ -d ".venv" ] || uv venv .venv
     uv pip install --python .venv/bin/python -r requirements.txt
+    uv pip install --python .venv/bin/python --no-deps -e .
   else
     echo "Bootstrapping .venv with python3 -m venv..."
     [ -d ".venv" ] || python3 -m venv .venv
     .venv/bin/pip install -r requirements.txt
+    .venv/bin/pip install --no-deps -e .
   fi
 fi
 

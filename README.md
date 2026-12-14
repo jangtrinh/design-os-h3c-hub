@@ -53,6 +53,69 @@ When registering via `POST /api/printers` without an `id`, the backend derives a
 
 ---
 
+## Headless CLI
+
+Control and monitor printers directly from the terminal without opening the web UI via `./bambu-hub` (auto-bootstraps `.venv` if needed) or `.venv/bin/bambu-hub`:
+
+```bash
+./bambu-hub discover --json
+./bambu-hub status --json
+./bambu-hub --mode direct --ip <printer-ip> --serial <serial> --access-code <access-code> status
+```
+
+### Transport Modes & Global Flags
+
+- **Transport selection (`--mode auto|hub|direct`, env `BAMBU_HUB_MODE`):**
+  - `auto` *(default)*: Uses the running Hub daemon (`--hub-url` / `BAMBU_HUB_URL`, default `http://127.0.0.1:4109`) if `/api/health` is reachable; otherwise falls back to direct LAN protocols (`TLS:8883` MQTT, `FTPS:990`, `TCP:6000`).
+  - `hub`: Requires the Hub REST API daemon (`./bambu-hub serve`).
+  - `direct`: Connects directly to the printer over LAN using Hub SQLite credentials or ad-hoc flags.
+- **Printer targeting:** `--printer` / `-p` or `BAMBU_HUB_PRINTER` (auto-selected when only one printer is configured).
+- **Ad-hoc direct credentials (bypass Hub DB):** `--ip`, `--serial`, `--access-code`, `--model` (default `H3C`), `--import-id` (e.g. `studio:0`), plus `--timeout` (seconds, default `10.0`).
+- **JSON & safety flags:**
+  - `--json`: Emits machine-readable JSON (NDJSON for `watch`); accepted either before or after subcommands (e.g. `./bambu-hub --json status` or `./bambu-hub status --json`).
+  - `--dry-run`: Available on write commands to preview MQTT payloads / FTPS paths without sending to the printer.
+  - `--bed-clear`: Required on `print file` and `print sd` unless `--dry-run` is passed.
+
+### Exit Codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | Success |
+| `1` | Network / transport error (unreachable printer, MQTT auth failure, Hub daemon unavailable, FTPS / TCP 6000 error) |
+| `2` | Validation or CLI input error (invalid arguments, missing `--bed-clear`, ambiguous or missing printer) |
+| `3` | Hardware safety interlock triggered (e.g. AMS drying `>= 55 C` with PLA in bay, or cold nozzle extrusion/retraction `< 170 C` without `--force`) |
+| `4` | Blocked by read-only Cloud Mode (`read_only_cloud`; enable LAN-Only + Developer Mode to unlock writes) |
+
+### Command Reference
+
+| Command | Subcommands / Usage | Description |
+| :--- | :--- | :--- |
+| `discover` | `discover` | List local slicer configs and LAN SSDP printer candidates (masked serials). |
+| `test` | `test --ip <ip> [--serial ... \| --import-id ...]` | Non-destructive `TLS:8883` MQTT handshake check. |
+| `status` | `status` | Live telemetry, thermals, job progress, fans, and AMS summary. |
+| `hms` | `hms` | Active HMS alerts and print error details. |
+| `audit` | `audit [--limit N]` | Recent command audit log entries (`1..200`). |
+| `watch` | `watch [--interval S] [--count N]` | Continuously poll status (`--json` emits NDJSON). |
+| `gcode` | `gcode <line> [--dry-run]` | Send raw G-code line(s). |
+| `actions` | `actions` | List all supported Hub command actions. |
+| `serve` | `serve [--host ...] [--port ...] [--reload]` | Launch the FastAPI Bambu Hub daemon headlessly. |
+| `printers` | `list`, `add`, `remove <id>` | Manage printers in Hub SQLite storage. |
+| `job` | `pause`, `resume`, `stop`, `speed <level>`, `skip <obj_ids...>` | Control active print jobs (`silent\|standard\|sport\|ludicrous` or `1..4`). |
+| `print` | `file <path>`, `sd <remote_path>` | Upload `.3mf` / start print from local or SD storage (`--bed-clear` or `--dry-run`). |
+| `temp` | `nozzle <0..350>`, `bed <0..120>`, `chamber <0..70>` | Set target nozzle, bed, or chamber temperatures. |
+| `fan` | `part <pct>`, `aux <pct>`, `chamber <pct>`, `secondary-aux <pct>` | Set cooling and chamber fan percentages (`0..100`). |
+| `light` | `chamber <on\|off> [--dual]`, `heatbed <on\|off>` | Control chamber and heatbed LEDs. |
+| `airduct` | `cooling`, `heating` | Switch H3C/dual-chamber airduct mode. |
+| `motion` | `home`, `jog <X\|Y\|Z> <mm>`, `extrude [mm]`, `retract [mm]`, `tool <0..8>` | Home, safe jog (`\|mm\| <= 50`), extrude/retract (`--force` overrides `< 170 C`), SwapTek tool switch. |
+| `ams` | `list`, `set`, `manual-spool`, `dry`, `dry-stop`, `load`, `unload`, `retry-load`, `done-load`, `read-rfid`, `settings` | Inspect and control AMS / AMS 3H slots, drying (with PLA safety interlock), RFID, and manual spool weights. |
+| `xcam` | `set <module> <on\|off> [--halt/--no-halt] [--sensitivity ...]` | Configure AI vision detectors (e.g. `spaghetti_detector`). |
+| `sound` | `set <on\|off>`, `buzzer <silent\|alarm\|beeping>` | Control prompt sound and printer buzzer. |
+| `camera` | `status`, `snapshot [--out snap.jpg] [--source ...]`, `switch <main\|birdseye\|4\|5>` | Check camera status, capture JPEG snapshot, switch feeds. |
+| `media` | `list [--type timelapse\|model]`, `download <remote_path>` | List and download `TCP:6000` timelapses or models. |
+| `files` | `list [dir]`, `upload <local>`, `download <remote>`, `delete <remote>` | Browse, upload, download, and delete SD/FTPS files. |
+
+---
+
 ## Configuration Environment Variables
 
 Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:

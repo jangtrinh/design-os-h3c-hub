@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import ftplib
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +21,9 @@ from backend.config import (
     sanitize_value,
 )
 from backend.protocol.camera_service import CameraService
-from backend.protocol.commands import SafetyInterlockError
+from backend.protocol.commands import SUPPORTED_ACTIONS, SafetyInterlockError
 from backend.protocol.discovery import discover_printers, test_mqtt_connection
-from backend.protocol.ftps_client import upload_file_ftps
+from backend.protocol.ftps_client import delete_file_ftps, list_files_ftps, upload_file_ftps
 from backend.protocol.hms_decoder import HMSDecoder
 from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
 from backend.protocol.mqtt_manager import CommandBlockedError, MqttManager
@@ -109,6 +110,21 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
         return rec
 
+    def _validate_remote_path(raw_path: str, *, allow_root: bool) -> str:
+        if "\x00" in raw_path or "\\" in raw_path:
+            raise HTTPException(status_code=400, detail="Invalid remote path")
+        parts = [seg for seg in raw_path.strip().split("/") if seg]
+        if any(seg == ".." for seg in parts):
+            raise HTTPException(status_code=400, detail="Invalid path: '..' traversal is not allowed")
+        clean_parts = [seg for seg in parts if seg != "."]
+        if not clean_parts:
+            if allow_root:
+                return "/"
+            raise HTTPException(status_code=400, detail="Invalid remote file path")
+        if not allow_root and parts[-1] == ".":
+            raise HTTPException(status_code=400, detail="Invalid remote file path")
+        return "/" + "/".join(clean_parts)
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         return {
@@ -180,6 +196,11 @@ def create_app(
         _require_printer_record(printer_id)
         return {"printer_id": printer_id, "samples": store.get_history(printer_id, hours=hours)}
 
+    @app.get("/api/printers/{printer_id}/actions")
+    def list_printer_actions(printer_id: str) -> dict[str, Any]:
+        _require_printer_record(printer_id)
+        return {"actions": list(SUPPORTED_ACTIONS)}
+
     @app.post("/api/printers/{printer_id}/command")
     def run_command(printer_id: str, body: CommandRequest) -> Any:
         try:
@@ -219,6 +240,80 @@ def create_app(
             note=body.note,
         )
         return {"manual_spool": updated, "printer": manager.get_snapshot(printer_id)}
+
+    @app.get("/api/printers/{printer_id}/files")
+    def list_printer_files(printer_id: str, dir: str = Query("/")) -> dict[str, Any]:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        remote_dir = _validate_remote_path(dir, allow_root=True)
+        sn, code = resolve_printer_credentials(rec)
+        try:
+            files = list_files_ftps(rec["ip"], code, remote_dir=remote_dir)
+        except (*ftplib.all_errors, OSError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=sanitize_value(str(exc), serial=sn, access_code=code),
+            ) from exc
+        return {"printer_id": printer_id, "dir": remote_dir, "files": files}
+
+    @app.delete("/api/printers/{printer_id}/files")
+    def delete_printer_file(
+        printer_id: str,
+        path: str = Query(..., min_length=1),
+        dry_run: bool = Query(False),
+    ) -> Any:
+        rec = _require_printer_record(printer_id, include_secrets=True)
+        remote_path = _validate_remote_path(path, allow_root=False)
+        snap = manager.get_snapshot(printer_id)
+        control_mode = (snap or {}).get("control_mode", "offline")
+
+        if dry_run:
+            store.log_audit(
+                printer_id,
+                "delete_file",
+                {"path": remote_path},
+                [],
+                "dry_run",
+                f"control_mode={control_mode}",
+            )
+            return {"ok": True, "dry_run": True, "path": remote_path}
+
+        if control_mode == "read_only_cloud":
+            msg = (
+                "Printer is currently in Cloud Mode (MQTT_SIGNATURE_REQUIRED=1). "
+                "Local FTPS delete commands are blocked in read-only cloud mode. "
+                "Enable LAN-Only + Developer Mode on the touchscreen to unlock 2-way control."
+            )
+            store.log_audit(
+                printer_id,
+                "delete_file",
+                {"path": remote_path},
+                [],
+                "blocked_cloud_mode",
+                msg,
+            )
+            return JSONResponse(
+                status_code=409,
+                content={"error": "read_only_cloud", "message": msg, "payloads": []},
+            )
+
+        sn, code = resolve_printer_credentials(rec)
+        try:
+            delete_file_ftps(rec["ip"], code, remote_path)
+        except (*ftplib.all_errors, OSError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=sanitize_value(str(exc), serial=sn, access_code=code),
+            ) from exc
+
+        store.log_audit(
+            printer_id,
+            "delete_file",
+            {"path": remote_path},
+            [],
+            "sent",
+            "Deleted via FTPS",
+        )
+        return {"ok": True, "dry_run": False, "deleted": remote_path}
 
     @app.get("/api/printers/{printer_id}/media")
     def list_printer_media(

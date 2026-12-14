@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+VENV_PYTHON="${SCRIPT_DIR}/.venv/bin/python"
+
+if [ ! -x "${VENV_PYTHON}" ] || ! "${VENV_PYTHON}" -c "import typer, httpx" >/dev/null 2>&1; then
+  if command -v uv >/dev/null 2>&1; then
+    echo "Bootstrapping .venv with uv..." >&2
+    [ -d "${SCRIPT_DIR}/.venv" ] || uv venv "${SCRIPT_DIR}/.venv" >&2
+    uv pip install --python "${VENV_PYTHON}" -r "${SCRIPT_DIR}/requirements.txt" >&2
+    uv pip install --python "${VENV_PYTHON}" --no-deps -e "${SCRIPT_DIR}" >&2
+  else
+    echo "Bootstrapping .venv with python3 -m venv..." >&2
+    [ -d "${SCRIPT_DIR}/.venv" ] || python3 -m venv "${SCRIPT_DIR}/.venv" >&2
+    "${SCRIPT_DIR}/.venv/bin/pip" install -r "${SCRIPT_DIR}/requirements.txt" >&2
+    "${SCRIPT_DIR}/.venv/bin/pip" install --no-deps -e "${SCRIPT_DIR}" >&2
+  fi
+fi
+
+export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+exec "${VENV_PYTHON}" -m backend.cli "$@"
