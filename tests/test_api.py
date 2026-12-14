@@ -80,3 +80,8 @@ def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
         thumb = client.get(p6["thumb_url"])
         assert thumb.status_code == 200
         assert thumb.headers["content-type"] == "image/png"
+
+        cover = client.get("/api/printers/h3c-main/job-cover")
+        assert cover.status_code == 200
+        assert cover.headers["content-type"] == "image/png"
+        assert cover.content.startswith(b"\x89PNG")

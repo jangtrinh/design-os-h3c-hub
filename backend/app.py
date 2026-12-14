@@ -235,6 +235,16 @@ def create_app(
         snap = manager.get_snapshot(printer_id) or {}
         return camera.get_status(rec, snap)
 
+    @app.get("/api/printers/{printer_id}/job-cover")
+    def job_cover(printer_id: str) -> Response:
+        _require_printer_record(printer_id)
+        snap = manager.get_snapshot(printer_id) or {}
+        job = snap.get("job") or {}
+        png = studio.find_cover_for_job(job.get("current_file"), job.get("gcode_file"))
+        if png is None:
+            raise HTTPException(status_code=404, detail="Job cover thumbnail not found")
+        return Response(content=png, media_type="image/png")
+
     @app.get("/api/printers/{printer_id}/camera/snapshot")
     def camera_snapshot(printer_id: str, source: str = Query("auto")) -> Response:
         rec = _require_printer_record(printer_id, include_secrets=True)

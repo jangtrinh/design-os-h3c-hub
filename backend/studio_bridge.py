@@ -268,3 +268,41 @@ class StudioBridge:
         except Exception:
             return None
         return None
+
+    def find_cover_for_job(
+        self, current_file: str | None, gcode_file: str | None
+    ) -> bytes | None:
+        """Resolve embedded plate PNG from h3c-print-studio .3mf matching an active printer job."""
+        haystack = f"{current_file or ''} {gcode_file or ''}".strip()
+        if not haystack:
+            return None
+
+        plate_num: int | None = None
+        m_plate = re.search(r"plate_(\d+)\.gcode", haystack, re.IGNORECASE)
+        if m_plate:
+            plate_num = int(m_plate.group(1))
+        else:
+            m_p = re.search(r"_P(\d+)\b", haystack, re.IGNORECASE)
+            if m_p:
+                plate_num = int(m_p.group(1))
+        if plate_num is None:
+            return None
+
+        products_dir = self.root / "products"
+        if not products_dir.is_dir():
+            return None
+
+        candidates = list(products_dir.glob("*/print/**/*.3mf"))
+        # Prefer longest stem match appearing in current_file (e.g. ...-black-drawers before base)
+        matched = [p for p in candidates if p.stem.lower() in haystack.lower()]
+        matched.sort(key=lambda p: len(p.stem), reverse=True)
+        for mf in matched:
+            try:
+                with zipfile.ZipFile(mf, "r") as zf:
+                    entry = f"Metadata/plate_{plate_num}.png"
+                    if entry in zf.namelist():
+                        return zf.read(entry)
+            except Exception:
+                continue
+        return None
+

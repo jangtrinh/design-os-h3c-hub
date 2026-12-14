@@ -231,9 +231,18 @@ export function TopBar({
                 signed commands while bound to Bambu Cloud. Telemetry, AMS 3H monitoring, Studio Queue,
                 and TCP 6000 timelapses work immediately right now.
               </p>
+              <div className="space-y-1.5 rounded-lg border border-sky-500/25 bg-sky-500/5 p-3 text-xs">
+                <div className="font-semibold text-sky-300">
+                  Option A — Live RTSP Camera only (keeps Bambu Handy Cloud):
+                </div>
+                <p className="text-slate-300">
+                  On H3C touchscreen: <strong>Settings → Network → Enable LAN Only Liveview</strong>.
+                  Live RTSP streaming (:322) opens immediately while keeping full Cloud / Handy access.
+                </p>
+              </div>
               <div className="space-y-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 text-xs">
                 <div className="font-semibold text-emerald-300">
-                  To unlock Pause/Stop/Lights/Fans/Drying/RTSP Live Cam:
+                  Option B — Full 2-Way Control (Pause/Stop/Lights/Fans/Drying/FTPS):
                 </div>
                 <ol className="list-inside list-decimal space-y-1 text-slate-300">
                   <li>
