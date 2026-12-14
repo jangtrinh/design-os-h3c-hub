@@ -2,6 +2,8 @@
 
 Local-first multi-printer monitoring and control hub for Bambu Lab printers (**H3C**, **H2D / H2D Pro / H2C / H2S**, **A2L**, **X2D / X1C**, **P3C / P2S / P1S / P1P**, **A1 / A1 Mini**), served from a single FastAPI + React/Vite process on `127.0.0.1:4109`.
 
+![Bambu Hub Overview](docs/screenshots/overview-desktop.png)
+
 ## Quick Start
 
 1. Clone and start the hub (bootstraps `.venv` from `requirements.txt` via `uv` or `python3 -m venv`, builds `frontend/dist` if missing, and starts Uvicorn):
@@ -11,6 +13,38 @@ Local-first multi-printer monitoring and control hub for Bambu Lab printers (**H
    ```
 
 2. Open `http://127.0.0.1:4109` in your browser.
+
+---
+
+## Screenshots
+
+### Guided Onboarding (LAN & Slicer Auto-Discovery)
+![Guided Onboarding Desktop](docs/screenshots/onboarding-desktop.png)
+
+### Controls & Dry-Run Safety
+![Controls View](docs/screenshots/controls-desktop.png)
+
+### Studio 3MF Queue
+![Studio Queue View](docs/screenshots/queue-desktop.png)
+
+### Responsive Mobile Views
+<table>
+  <tr>
+    <th align="center">Overview (375px)</th>
+    <th align="center">Onboarding (375px)</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/overview-mobile.png" alt="Bambu Hub Mobile Overview" width="280" /></td>
+    <td align="center"><img src="docs/screenshots/onboarding-mobile.png" alt="Bambu Hub Mobile Onboarding" width="280" /></td>
+  </tr>
+</table>
+
+<details>
+<summary>Media &amp; Timelapse Browser (TCP 6000)</summary>
+
+![Media Browser](docs/screenshots/media-desktop.png)
+
+</details>
 
 ---
 
