@@ -7,10 +7,10 @@ import ftplib
 from pathlib import Path
 from typing import Any, Iterator
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.config import (
     FRONTEND_DIST_DIR,
@@ -31,7 +31,13 @@ from backend.storage import HubStorage
 from backend.studio_bridge import StudioBridge
 
 
-class PrinterCreateRequest(BaseModel):
+class StrictRequest(BaseModel):
+    """Refuses unknown fields: a misspelled dry_run must not turn into a real command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class PrinterCreateRequest(StrictRequest):
     id: str = Field(default="", max_length=64)
     name: str = Field(min_length=1, max_length=80)
     model: str = Field(default="H3C", min_length=2, max_length=20)
@@ -43,7 +49,7 @@ class PrinterCreateRequest(BaseModel):
     enabled: bool = Field(default=True)
 
 
-class TestConnectionRequest(BaseModel):
+class TestConnectionRequest(StrictRequest):
     ip: str = Field(min_length=1, max_length=64)
     model: str = Field(default="H3C", max_length=20)
     serial: str = Field(default="")
@@ -51,13 +57,13 @@ class TestConnectionRequest(BaseModel):
     import_id: str = Field(default="")
 
 
-class CommandRequest(BaseModel):
+class CommandRequest(StrictRequest):
     action: str
     params: dict[str, Any] = Field(default_factory=dict)
     dry_run: bool = Field(default=False)
 
 
-class ManualSpoolRequest(BaseModel):
+class ManualSpoolRequest(StrictRequest):
     ams_id: str = Field(default="32")
     ui_slot: int = Field(ge=1, le=9)
     remain_g: int = Field(ge=0, le=5000)
@@ -67,7 +73,7 @@ class ManualSpoolRequest(BaseModel):
     note: str | None = None
 
 
-class PrintStudioPlateRequest(BaseModel):
+class PrintStudioPlateRequest(StrictRequest):
     product_id: str = Field(default="nodestack-service-pack-v19")
     variant_id: str
     plate_index: int = Field(ge=1, le=64)
@@ -78,6 +84,14 @@ class PrintStudioPlateRequest(BaseModel):
     use_ams: bool = True
     bed_clear_confirmed: bool = False
     dry_run: bool = False
+
+
+def refuse_unknown_query(request: Request) -> None:
+    """Reject query parameters the route does not declare; FastAPI drops them silently."""
+    declared = {p.alias for p in request.scope["route"].dependant.query_params}
+    unknown = sorted(set(request.query_params) - declared)
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unknown query parameter: {', '.join(unknown)}")
 
 
 def create_app(
@@ -190,7 +204,7 @@ def create_app(
             manager.start_printer(store.get_printer(rec["id"], include_secrets=True))
         return {"printer": manager.get_snapshot(rec["id"]) or rec}
 
-    @app.delete("/api/printers/{printer_id}")
+    @app.delete("/api/printers/{printer_id}", dependencies=[Depends(refuse_unknown_query)])
     def delete_printer(printer_id: str) -> dict[str, Any]:
         manager.remove_printer(printer_id)
         deleted = store.delete_printer(printer_id)
@@ -221,7 +235,7 @@ def create_app(
         _require_printer_record(printer_id)
         return {"actions": list(SUPPORTED_ACTIONS)}
 
-    @app.post("/api/printers/{printer_id}/command")
+    @app.post("/api/printers/{printer_id}/command", dependencies=[Depends(refuse_unknown_query)])
     def run_command(printer_id: str, body: CommandRequest) -> dict[str, Any]:
         with _send_errors_as_http():
             return manager.execute_command(printer_id, body.action, body.params, dry_run=body.dry_run)
@@ -260,7 +274,7 @@ def create_app(
             ) from exc
         return {"printer_id": printer_id, "dir": remote_dir, "files": files}
 
-    @app.delete("/api/printers/{printer_id}/files")
+    @app.delete("/api/printers/{printer_id}/files", dependencies=[Depends(refuse_unknown_query)])
     def delete_printer_file(
         printer_id: str,
         path: str = Query(..., min_length=1),
@@ -447,7 +461,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="Plate thumbnail not found")
         return Response(content=png, media_type="image/png")
 
-    @app.post("/api/printers/{printer_id}/print-studio-plate")
+    @app.post("/api/printers/{printer_id}/print-studio-plate", dependencies=[Depends(refuse_unknown_query)])
     def print_studio_plate(printer_id: str, body: PrintStudioPlateRequest) -> Any:
         rec = _require_printer_record(printer_id, include_secrets=True)
         snap = manager.get_snapshot(printer_id) or {}

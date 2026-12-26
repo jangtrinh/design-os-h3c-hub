@@ -576,6 +576,40 @@ _ACTION_HANDLERS: dict[str, _ActionHandler] = {
 
 SUPPORTED_ACTIONS: tuple[str, ...] = tuple(_ACTION_HANDLERS.keys())
 
+# Parameters each action reads. Actions that are not listed take none.
+_ACTION_PARAMS: dict[str, frozenset[str]] = {
+    "chamber_light": frozenset({"on", "dual", "include_light2"}),
+    "speed_profile": frozenset({"level"}),
+    "set_temperature": frozenset({"target", "temp_c"}),
+    "set_fan": frozenset({"fan", "pct"}),
+    "set_airduct": frozenset({"mode_id"}),
+    "move_axis": frozenset({"axis", "distance_mm", "speed"}),
+    "skip_objects": frozenset({"obj_list"}),
+    "ams_drying": frozenset({
+        "ams_id", "zone_id", "mode", "temp_c", "duration_hours", "cooling_temp_c",
+        "rotate_tray", "filament", "force_override",
+    }),
+    "set_ams_filament": frozenset({
+        "ams_id", "slot_id", "tray_info_idx", "tray_type", "color_hex", "nozzle_temp_min", "nozzle_temp_max",
+    }),
+    "project_file": frozenset({
+        "remote_path", "plate", "ams_mapping", "bed_leveling", "flow_cali", "timelapse", "use_ams",
+        "vibration_cali", "layer_inspect", "subtask_name",
+    }),
+    "heatbed_light": frozenset({"on"}),
+    "gcode": frozenset({"gcode"}),
+    "extrude_retract": frozenset({"direction", "distance_mm", "force"}),
+    "load_filament": frozenset({"ams_id", "slot_id", "temperature", "external"}),
+    "unload_filament": frozenset({"ams_id"}),
+    "read_rfid": frozenset({"ams_id", "slot_id", "use_gcode"}),
+    "prompt_sound": frozenset({"enable"}),
+    "buzzer": frozenset({"mode"}),
+    "switch_camera": frozenset({"camera_id"}),
+    "switch_tool": frozenset({"tool"}),
+    "xcam_control": frozenset({"module_name", "control", "print_halt", "halt_print_sensitivity"}),
+    "ams_user_setting": frozenset({"ams_id", "startup_read_option", "tray_read_option", "calibrate_remain_flag"}),
+}
+
 
 def build_command_payloads(
     action: str,
@@ -588,6 +622,12 @@ def build_command_payloads(
     handler = _ACTION_HANDLERS.get(action)
     if handler is None:
         raise ValueError(f"Unsupported command action: {action}")
+    accepted = _ACTION_PARAMS.get(action, frozenset())
+    unknown = sorted(set(params) - accepted)
+    if unknown:
+        raise ValueError(
+            f"{action}: unknown parameter {', '.join(unknown)} (accepted: {', '.join(sorted(accepted)) or 'none'})"
+        )
     try:
         return handler(params, snap, model)
     except KeyError as exc:
