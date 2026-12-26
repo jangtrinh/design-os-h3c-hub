@@ -143,6 +143,45 @@ class StudioBridge:
         return plate_names, {i + 1: c for i, c in enumerate(colors)}, {"ext": plate_exts, "brim": plate_brims}
 
     @staticmethod
+    def _parse_sliced_filaments(zf: zipfile.ZipFile) -> dict[int, list[dict[str, Any]]]:
+        """Return the filaments each plate's G-code uses, or {} when the 3MF is not sliced."""
+        if "Metadata/slice_info.config" not in zf.namelist():
+            return {}
+        used: dict[int, list[dict[str, Any]]] = {}
+        for plate in ET.fromstring(zf.read("Metadata/slice_info.config")).findall("plate"):
+            index = next((m.attrib.get("value") for m in plate.findall("metadata") if m.attrib.get("key") == "index"), "")
+            filaments = [
+                {"id": int(f.attrib["id"]), "color": f.attrib["color"], "used_g": float(f.attrib.get("used_g") or 0)}
+                for f in plate.findall("filament")
+            ]
+            if str(index).isdigit() and filaments:
+                used[int(index)] = filaments
+        return used
+
+    @staticmethod
+    def _default_variant(variants: list[dict[str, Any]], plan: dict[str, Any]) -> dict[str, Any] | None:
+        """Open the sliced file the print plan names, since the printer can only run a sliced file."""
+        named = (plan.get("production") or {}).get("sliced_3mf")
+        return (
+            next((v for v in variants if v["rel_path"] == named), None)
+            or next((v for v in variants if v["is_black_drawers"]), None)
+            or (variants[0] if variants else None)
+        )
+
+    @staticmethod
+    def _ams_mapping(matches: list[dict[str, Any]], filament_count: int) -> list[int] | None:
+        """Return the tray index for each filament of the file, -1 where the plate does not use it.
+
+        None means the plate cannot be printed as loaded: a colour is missing or the AMS is unknown.
+        """
+        if not matches or any(m["best_slot"] is None or m["filament_id"] is None for m in matches):
+            return None
+        mapping = [-1] * max(filament_count, *(m["filament_id"] for m in matches))
+        for m in matches:
+            mapping[m["filament_id"] - 1] = m["best_slot"] - 1
+        return mapping
+
+    @staticmethod
     def _match_ams_readiness(
         color_reqs: list[dict[str, Any]],
         printer_snapshot: dict[str, Any] | None,
@@ -182,6 +221,7 @@ class StudioBridge:
             else:
                 status = "ready"
             matches.append({
+                "filament_id": req.get("filament_id"),
                 "color": hex_c,
                 "color_name": KNOWN_COLORS.get(hex_c.lstrip("#"), hex_c),
                 "need_g": round(need_g, 2),
@@ -219,7 +259,7 @@ class StudioBridge:
         if variant_id:
             selected_variant = next((v for v in variants if v["id"] == variant_id), None)
         if selected_variant is None:
-            selected_variant = next((v for v in variants if v["is_black_drawers"]), None) or (variants[0] if variants else None)
+            selected_variant = self._default_variant(variants, plan)
 
         log_rows = self.get_print_log(limit=50)
         is_black = bool(selected_variant and selected_variant["is_black_drawers"])
@@ -227,9 +267,11 @@ class StudioBridge:
         override_names: dict[int, str] = {}
         override_colors: dict[int, str] = {}
         override_meta: dict[str, Any] = {}
+        sliced_filaments: dict[int, list[dict[str, Any]]] = {}
         if selected_variant and Path(selected_variant["abs_path"]).is_file():
             try:
                 with zipfile.ZipFile(selected_variant["abs_path"], "r") as zf:
+                    sliced_filaments = self._parse_sliced_filaments(zf)
                     override_names, override_colors, override_meta = self._parse_3mf_plate_overrides(zf)
             except Exception:
                 pass
@@ -246,10 +288,12 @@ class StudioBridge:
                 total_w = float(sp.get("weight_grams") or 0)
                 if pidx == 9:
                     total_w = 267.49
-                color_reqs = [{"color": "#000000", "grams": total_w}]
+                color_reqs = [{"filament_id": 3, "color": "#000000", "grams": total_w}]
             else:
-                for f in sp.get("filaments") or []:
-                    color_reqs.append({"color": str(f["color"]).upper(), "grams": float(f["used_g"])})
+                for f in sliced_filaments.get(pidx) or sp.get("filaments") or []:
+                    color_reqs.append({
+                        "filament_id": f.get("id"), "color": str(f["color"]).upper(), "grams": float(f["used_g"]),
+                    })
 
             brims = (override_meta.get("brim") or {}).get(pidx) or set()
             readiness = self._match_ams_readiness(color_reqs, printer_snapshot)
@@ -260,10 +304,11 @@ class StudioBridge:
                 "prediction_seconds": sp.get("prediction_seconds"),
                 "prediction_human": "8h 17m 00s" if (is_black and pidx == 9) else sp.get("prediction_human"),
                 "weight_grams": 267.49 if (is_black and pidx == 9) else sp.get("weight_grams"),
-                "colors": color_reqs,
+                "colors": [{"color": c["color"], "grams": c["grams"]} for c in color_reqs],
                 "brim": ", ".join(sorted(brims)) if brims else "no_brim",
                 "logged_status": self._logged_status_for_plate(pidx, is_black, log_rows),
                 "readiness": readiness,
+                "ams_mapping": self._ams_mapping(readiness["matches"], len(override_colors)),
                 "thumb_url": f"/api/studio/plate-thumb?product={product_id}&variant={selected_variant['id'] if selected_variant else ''}&plate={pidx}",
             })
 

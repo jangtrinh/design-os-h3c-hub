@@ -75,7 +75,12 @@ def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
         assert log.status_code == 200
         assert len(log.json()["rows"]) >= 2
 
-        plates = client.get("/api/studio/plates?product=nodestack-service-pack-v19")
+        opened = client.get("/api/studio/plates?product=nodestack-service-pack-v19").json()
+        assert opened["selected_variant"]["is_sliced"] is True and len(opened["plates"]) == 12
+        assert all(len(p["ams_mapping"]) == 3 for p in opened["plates"] if p["ams_mapping"])
+
+        variant = "nodestack-service-pack-v19-xl-petg-h3c-black-drawers"
+        plates = client.get(f"/api/studio/plates?product=nodestack-service-pack-v19&variant={variant}")
         assert plates.status_code == 200
         pdata = plates.json()
         assert len(pdata["plates"]) == 12
@@ -84,6 +89,7 @@ def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
         assert p6["colors"][0]["color"] == "#000000"
         assert p6["readiness"]["status"] == "ready"
         assert p6["readiness"]["matches"][0]["best_slot"] == 2
+        assert p6["ams_mapping"] == [-1, -1, 1]
 
         thumb = client.get(p6["thumb_url"])
         assert thumb.status_code == 200

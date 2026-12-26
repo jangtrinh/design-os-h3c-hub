@@ -27,6 +27,11 @@ function mapReadiness(plate: StudioPlate): { kind: StatusKind; label: string } {
   }
 }
 
+function missingFilament(plate: StudioPlate): string {
+  const missing = plate.readiness.matches.filter((m) => m.best_slot === null).map((m) => m.color_name)
+  return missing.length ? `No PETG ${missing.join(', ')} loaded` : 'AMS slots unknown'
+}
+
 export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
   const [products, setProducts] = useState<Array<{ id: string; sku: string; name: string }>>([])
   const [catalogLoaded, setCatalogLoaded] = useState(false)
@@ -34,7 +39,7 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
   const [selectedProduct, setSelectedProduct] = useState('nodestack-service-pack-v19')
   const [selectedVariant, setSelectedVariant] = useState<string | undefined>(undefined)
   const [data, setData] = useState<StudioPlatesResponse | null>(null)
-  const [launchPlate, setLaunchPlate] = useState<StudioPlate | null>(null)
+  const [launchIndex, setLaunchIndex] = useState<number | null>(null)
   const [bedConfirmed, setBedConfirmed] = useState(false)
   const [payloadPreview, setPayloadPreview] = useState<string>('')
 
@@ -106,15 +111,16 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
       (products.length === 0 && data && data.plates.length === 0),
   )
 
+  const launchPlate = data?.plates.find((p) => p.plate_index === launchIndex) ?? null
+
   const handleLaunch = async (dryRun: boolean) => {
-    if (!launchPlate || !data?.selected_variant) return
-    const mapping = launchPlate.readiness.matches.map((m) => (m.best_slot !== null ? m.best_slot - 1 : 0))
+    if (!launchPlate?.ams_mapping || !data?.selected_variant) return
     try {
       const res = await api.printStudioPlate(printer.id, {
         product_id: data.product_id,
         variant_id: data.selected_variant.id,
         plate_index: launchPlate.plate_index,
-        ams_mapping: mapping,
+        ams_mapping: launchPlate.ams_mapping,
         bed_leveling: true,
         flow_cali: true,
         timelapse: true,
@@ -227,7 +233,7 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        setLaunchPlate(plate)
+                        setLaunchIndex(plate.plate_index)
                         setBedConfirmed(false)
                         setPayloadPreview('')
                       }}
@@ -247,7 +253,7 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
       <DsDialog
         open={Boolean(launchPlate)}
         title={launchPlate ? `Stage P${launchPlate.plate_index}: ${launchPlate.name}` : 'Stage Plate'}
-        onClose={() => setLaunchPlate(null)}
+        onClose={() => setLaunchIndex(null)}
       >
         {launchPlate && (
           <div className="space-y-4">
@@ -259,6 +265,11 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
                   .map((m) => `S${m.best_slot ?? '?'} (${m.need_g}g)`)
                   .join(', ')}
               </div>
+              {!launchPlate.ams_mapping && (
+                <div role="status" className="pt-1">
+                  <StatusDot kind="err" label={missingFilament(launchPlate)} />
+                </div>
+              )}
             </div>
 
             <button
@@ -289,21 +300,22 @@ export function StudioQueueView({ printer, onNotify }: StudioQueueViewProps) {
             <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setLaunchPlate(null)}
+                onClick={() => setLaunchIndex(null)}
                 className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-bg)] px-4 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
               >
                 Close
               </button>
               <button
                 type="button"
+                disabled={!launchPlate.ams_mapping}
                 onClick={() => handleLaunch(true)}
-                className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-4 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] lg:min-h-[34px]"
+                className="min-h-[44px] rounded-[var(--radius-radius-md)] border border-[var(--colors-border)] bg-[var(--colors-surface)] px-4 text-xs font-medium text-[var(--colors-bg-foreground)] hover:bg-[var(--colors-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45 lg:min-h-[34px]"
               >
                 Dry-Run
               </button>
               <button
                 type="button"
-                disabled={!bedConfirmed || printer.control_mode === 'read_only_cloud'}
+                disabled={!launchPlate.ams_mapping || !bedConfirmed || printer.control_mode === 'read_only_cloud'}
                 onClick={() => handleLaunch(false)}
                 className="min-h-[44px] rounded-[var(--radius-radius-md)] bg-[var(--colors-primary)] px-4 text-xs font-medium text-[var(--colors-primary-foreground)] hover:bg-[var(--colors-primary-hover)] disabled:cursor-not-allowed disabled:opacity-45 lg:min-h-[34px]"
               >
