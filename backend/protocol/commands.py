@@ -81,7 +81,7 @@ def _drying_hazard(tray: dict[str, Any]) -> str | None:
         return sub_brand or ftype
     if "PLA" in typed_in.upper():
         return typed_in
-    if not ftype and (filament_id.startswith(PLA_ID_FAMILY) or filament_id in PLA_IDS):
+    if filament_id.startswith(PLA_ID_FAMILY) or filament_id in PLA_IDS:
         return f"PLA {filament_id}"
     if ftype or sub_brand or typed_in:
         return None
@@ -132,7 +132,7 @@ def validate_drying_safety(
     if unit.get("model") == "AMS 3H":
         typed_in = {ui_slot: t.get("manual_material") for ui_slot, t in spools}
         for t in (snapshot.get("ams") or {}).get("virtual_slots") or []:
-            if t.get("slot_id") in WIDE_SPOOL_IDS:
+            if t.get("slot_id") in WIDE_SPOOL_IDS and _spool_present(t):
                 ui_slot = 256 - t["slot_id"]
                 spools.append((ui_slot, {**t, "manual_material": typed_in.get(ui_slot)}))
     heated = _heated_slots(unit, zone_id)

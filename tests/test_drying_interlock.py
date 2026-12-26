@@ -92,6 +92,31 @@ def test_wide_spool_counts_when_the_rack_reports_no_zones(make_hub, full_report,
     _assert_blocked(hub := make_hub(full_report), _dry(hub))
 
 
+def test_an_empty_wide_slot_does_not_stand_in_for_an_unreported_tray(make_hub, full_report):
+    trays = full_report["ams"]["ams"][0]["tray"]
+    full_report["ams"]["ams"][0]["tray"] = [t for t in trays if t["id"] != str(DRYER_SLOT)]
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT), "state": 256}]
+    hub = make_hub(full_report)
+    response = _dry(hub, zone_id=0)
+    _assert_blocked(hub, response)
+    assert "Slot 6 (not reported)" in response.json()["detail"]["message"]
+
+
+def test_an_empty_wide_slot_does_not_inherit_an_outdated_hand_typed_material(make_hub, full_report):
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT].update({"tray_type": "PETG", "tag_uid": "A1B2C3D4E5F60708"})
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT)}]
+    hub = make_hub(full_report)
+    hub.store.set_manual_spool("lab", "32", DRYER_SLOT + 1, remain_g=500, material="PLA")
+    assert _dry(hub, zone_id=0).status_code == 200
+
+
+@pytest.mark.parametrize("filament_id", ["GFS02", "GFS05", "GFA00"])
+def test_a_pla_filament_id_counts_whatever_type_is_reported(make_hub, full_report, filament_id):
+    fields = {"tray_type": "Support", "tray_sub_brands": "", "tray_info_idx": filament_id}
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT, **fields))
+    _assert_blocked(hub, _dry(hub, zone_id=0))
+
+
 def test_support_material_for_pla_counts_as_pla(make_hub, full_report):
     hub = make_hub(_put_pla(full_report, DRYER_SLOT, tray_type="Support for PLA", tray_sub_brands="", tray_info_idx=""))
     _assert_blocked(hub, _dry(hub, zone_id=0))
