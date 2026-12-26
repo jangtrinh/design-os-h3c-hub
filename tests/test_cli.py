@@ -367,7 +367,7 @@ def test_print_file_dry_run_and_requires_bed_clear(
         zf.writestr("Metadata/plate_1.gcode", "G28\n")
 
     # --dry-run succeeds without --bed-clear
-    dry_res = runner.invoke(app, ["--mode", "direct", "print", "file", str(model_file), "--dry-run", "--json"])
+    dry_res = runner.invoke(app, ["--mode", "direct", "print", "file", str(model_file), "--ams-mapping", "28", "--dry-run", "--json"])
     assert dry_res.exit_code == 0
     dry_data = json.loads(dry_res.stdout)
     assert dry_data["ok"] is True

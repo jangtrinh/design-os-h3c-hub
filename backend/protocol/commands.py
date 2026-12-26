@@ -5,6 +5,7 @@ import copy
 import math
 from typing import Any, Callable
 
+from backend.protocol.ams_slots import check_slots_exist
 from backend.protocol.constants import WIDE_SPOOL_IDS
 
 
@@ -351,13 +352,15 @@ def _build_set_ams_filament(params: dict[str, Any], _snap: dict[str, Any], model
     ]
 
 
-def _build_project_file(params: dict[str, Any], _snap: dict[str, Any], model: str) -> list[dict[str, Any]]:
+def _build_project_file(params: dict[str, Any], snap: dict[str, Any], model: str) -> list[dict[str, Any]]:
     remote_path = str(params["remote_path"]).lstrip("/")
     plate = int(params.get("plate", 1))
     bed_leveling = _flag(params, "bed_leveling", True)
     flow_cali = _flag(params, "flow_cali", True)
     use_ams = _flag(params, "use_ams", True)
     ams_mapping = [int(x) for x in (params.get("ams_mapping") or [0])]
+    if use_ams:
+        check_slots_exist(ams_mapping, snap)
     url = (
         f"file:///sdcard/{remote_path}"
         if model in {"P1P", "P1S", "A1", "A1MINI"}

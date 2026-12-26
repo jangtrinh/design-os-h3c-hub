@@ -30,7 +30,7 @@ from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
 from backend.protocol.mqtt_manager import CommandBlockedError, MqttManager
 from backend.protocol.printer_address import PublicAddressError, printer_address
 from backend.storage import HubStorage
-from backend.studio_bridge import StudioBridge
+from backend.studio_bridge import StudioBridge, require_slot_per_filament
 
 
 class StrictRequest(BaseModel):
@@ -435,7 +435,7 @@ def create_app(
         if st["mode"] != "rtsp" or not st["live_available"]:
             raise HTTPException(status_code=409, detail="RTSP live stream unavailable in current printer mode")
         try:
-            printer_address(rec["ip"])
+            rec = {**rec, "ip": printer_address(rec["ip"])}
         except OSError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         return StreamingResponse(
@@ -479,6 +479,8 @@ def create_app(
         rec = _require_printer_record(printer_id, include_secrets=True)
         try:
             local_3mf = studio.find_printable_file(body.product_id, body.variant_id, body.plate_index)
+            if body.use_ams:
+                require_slot_per_filament(local_3mf, body.plate_index, body.ams_mapping)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

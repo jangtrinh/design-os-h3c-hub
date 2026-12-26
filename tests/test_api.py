@@ -89,7 +89,7 @@ def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
         assert p6["colors"][0]["color"] == "#000000"
         assert p6["readiness"]["status"] == "ready"
         assert p6["readiness"]["matches"][0]["best_slot"] == 2
-        assert p6["ams_mapping"] == [-1, -1, 1]
+        assert p6["ams_mapping"] == [-1, -1, 29]
 
         thumb = client.get(p6["thumb_url"])
         assert thumb.status_code == 200

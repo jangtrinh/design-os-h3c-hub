@@ -234,6 +234,7 @@ export interface ReadinessMatch {
   color_name: string
   need_g: number
   best_slot: number | null
+  print_slot: number | null
   best_slot_avail_g: number | null
   total_color_avail_g: number
   status: 'ready' | 'needs_refill' | 'low_margin' | 'insufficient'

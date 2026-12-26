@@ -11,6 +11,7 @@ import zipfile
 import yaml
 
 from backend.config import STUDIO_ROOT
+from backend.protocol.ams_slots import print_slot
 
 DEFAULT_PRODUCT = "nodestack-service-pack-v19"
 KNOWN_COLORS = {
@@ -34,6 +35,21 @@ def require_sliced_plate(path: Path, plate_index: int) -> None:
     if any(name.startswith("Metadata/plate_") and name.endswith(".gcode") for name in entries):
         raise ValueError(f"{path.name} has no G-code for plate {plate_index}")
     raise ValueError(f"{path.name} is not sliced. Slice it in Bambu Studio and export the sliced file first")
+
+
+def require_slot_per_filament(path: Path, plate_index: int, ams_mapping: list[int]) -> None:
+    """Raise ValueError unless ams_mapping gives a slot to every filament that the plate's G-code uses."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            used = StudioBridge._parse_sliced_filaments(zf).get(plate_index, [])
+    except (ET.ParseError, KeyError, ValueError) as exc:
+        raise ValueError(f"{path.name} has an unreadable filament list") from exc
+    for number in (f["id"] for f in used):
+        if number > len(ams_mapping) or ams_mapping[number - 1] < 0:
+            raise ValueError(
+                f"Plate {plate_index} uses filament {number}, but ams_mapping gives it no slot. "
+                "Give one number per filament of the file, -1 if unused"
+            )
 
 
 class StudioBridge:
@@ -170,15 +186,15 @@ class StudioBridge:
 
     @staticmethod
     def _ams_mapping(matches: list[dict[str, Any]], filament_count: int) -> list[int] | None:
-        """Return the tray index for each filament of the file, -1 where the plate does not use it.
+        """Return the slot number for each filament of the file, -1 where the plate does not use it.
 
         None means the plate cannot be printed as loaded: a colour is missing or the AMS is unknown.
         """
-        if not matches or any(m["best_slot"] is None or m["filament_id"] is None for m in matches):
+        if not matches or any(m["print_slot"] is None or not m["filament_id"] for m in matches):
             return None
         mapping = [-1] * max(filament_count, *(m["filament_id"] for m in matches))
         for m in matches:
-            mapping[m["filament_id"] - 1] = m["best_slot"] - 1
+            mapping[m["filament_id"] - 1] = m["print_slot"]
         return mapping
 
     @staticmethod
@@ -188,7 +204,8 @@ class StudioBridge:
     ) -> dict[str, Any]:
         if not printer_snapshot or not (printer_snapshot.get("ams") or {}).get("units"):
             return {"status": "unknown", "matches": []}
-        trays = printer_snapshot["ams"]["units"][0].get("trays") or []
+        unit = printer_snapshot["ams"]["units"][0]
+        trays = unit.get("trays") or []
         matches = []
         worst = "ready"
         for req in color_reqs:
@@ -226,6 +243,7 @@ class StudioBridge:
                 "color_name": KNOWN_COLORS.get(hex_c.lstrip("#"), hex_c),
                 "need_g": round(need_g, 2),
                 "best_slot": best.get("ui_slot") if best else None,
+                "print_slot": print_slot(unit, best) if best else None,
                 "best_slot_avail_g": avail_g,
                 "total_color_avail_g": total_color_g,
                 "status": status,
