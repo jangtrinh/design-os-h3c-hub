@@ -15,6 +15,7 @@ from backend.protocol.constants import (
     PrintFunValues,
     SPEED_PROFILES,
     STAGES,
+    WIDE_SPOOL_IDS,
     HomeFlagValues,
     StatFlagValues,
     get_model_capabilities,
@@ -440,7 +441,8 @@ def parse_printer_snapshot(
         for vt in p["vir_slot"]:
             if isinstance(vt, dict):
                 parsed = _parse_tray(vt, "ext", overrides)
-                if parsed["loaded"]:
+                # A wide spool matters to the drying interlock even when its type and colour are unknown.
+                if parsed["loaded"] or parsed["slot_id"] in WIDE_SPOOL_IDS:
                     virtual_slots.append(parsed)
     elif isinstance(p.get("vt_tray"), dict):
         parsed = _parse_tray(p["vt_tray"], "ext", overrides)

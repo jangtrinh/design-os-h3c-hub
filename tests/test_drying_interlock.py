@@ -112,6 +112,44 @@ def test_heated_slot_missing_from_the_report_blocks(make_hub, full_report, param
     assert "Slot 6 (not reported)" in response.json()["detail"]["message"]
 
 
+@pytest.mark.parametrize(
+    ("spool", "label"),
+    [
+        ({"state": 257}, "unknown filament"),
+        ({"tray_info_idx": "GFA00"}, "PLA GFA00"),
+        ({"tray_info_idx": "P1234567", "state": 257}, "unknown filament P1234567"),
+    ],
+)
+def test_wide_spool_without_a_type_counts(make_hub, full_report, spool, label):
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT), **spool}]
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT] = {"id": str(DRYER_SLOT), "state": 8}
+    hub = make_hub(full_report)
+    response = _dry(hub, zone_id=0)
+    _assert_blocked(hub, response)
+    assert f"Slot 6 ({label})" in response.json()["detail"]["message"]
+
+
+def test_wide_spool_typed_by_hand_as_petg_is_accepted(make_hub, full_report):
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT), "state": 257}]
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT] = {"id": str(DRYER_SLOT), "state": 8}
+    hub = make_hub(full_report)
+    hub.store.set_manual_spool("lab", "32", DRYER_SLOT + 1, remain_g=500, material="PETG")
+    assert _dry(hub, zone_id=0).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("filament_id", "status"),
+    [("P1234567", 422), ("GFL77", 422), ("GFS02", 422), ("GFL03", 422), ("GFG00", 200), ("GFL99", 422), ("GFB99", 200)],
+)
+def test_filament_id_alone_must_be_a_known_safe_one(make_hub, full_report, filament_id, status):
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT] = {
+        "id": str(DRYER_SLOT), "state": 9, "tray_info_idx": filament_id,
+    }
+    hub = make_hub(full_report)
+    assert _dry(hub, zone_id=0).status_code == status
+    assert len(hub.link.commands) == (1 if status == 200 else 0)
+
+
 def test_unit_the_printer_never_reported_blocks(make_hub, full_report):
     hub = make_hub(full_report)
     _assert_blocked(hub, _dry(hub, ams_id=0))

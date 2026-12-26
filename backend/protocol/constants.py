@@ -267,3 +267,6 @@ def get_model_capabilities(model: str) -> dict[str, Any]:
         (model or "H3C").upper(),
         MODEL_CAPABILITIES["H3C"],
     )
+
+# A 2.85 mm spool on the AMS 3H rack is reported as virtual slot 255 - slot; 254 and 255 are the external spool.
+WIDE_SPOOL_IDS = range(247, 254)

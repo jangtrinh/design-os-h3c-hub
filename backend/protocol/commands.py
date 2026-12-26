@@ -5,6 +5,8 @@ import copy
 import math
 from typing import Any, Callable
 
+from backend.protocol.constants import WIDE_SPOOL_IDS
+
 
 class SafetyInterlockError(ValueError):
     """Raised when a physical hardware safety rule blocks a command."""
@@ -15,9 +17,16 @@ class PrinterStateUnknownError(ConnectionError):
 
 
 PLA_SOFTENING_C = 55
-PLA_GENERIC_IDS = frozenset({"GFL00", "GFL01", "GFL03", "GFL04", "GFL05", "GFL95", "GFL96", "GFL98", "GFL99"})
-# A 2.85 mm spool on the AMS 3H rack is reported as virtual slot 255 - slot; 254 and 255 are the external spool.
-WIDE_SPOOL_IDS = range(247, 254)
+PLA_ID_FAMILY = "GFA"
+PLA_IDS = frozenset({
+    "GFL00", "GFL01", "GFL03", "GFL04", "GFL05", "GFL95", "GFL96", "GFL98", "GFL99", "GFS02", "GFS05",
+})
+# Catalogue ids that are not PLA, for a spool that reports an id but no type.
+NON_PLA_ID_FAMILIES = ("GFB", "GFC", "GFG", "GFN", "GFP", "GFR", "GFT", "GFU")
+NON_PLA_IDS = frozenset({
+    "GFL06", "GFL50", "GFL51", "GFL52", "GFL53", "GFL54", "GFL55",
+    "GFS00", "GFS01", "GFS03", "GFS04", "GFS06", "GFS97", "GFS98", "GFS99",
+})
 DUAL_LIGHT_MODELS = frozenset({"H2D", "H2DPRO", "H2C", "H2S", "X2D"})
 XCAM_MODULES = frozenset({
     "spaghetti_detector",
@@ -55,7 +64,7 @@ def _spool_present(tray: dict[str, Any]) -> bool:
         return True
     state = tray.get("state")
     if state is None:
-        return bool(tray.get("manual_material"))
+        return bool(tray.get("manual_material") or tray.get("tray_info_idx"))
     # Up to 3 the value is the old enum (3 = loaded); above that it is a bit field whose bit 0 is "spool in slot".
     return state == 3 or (state > 3 and state & 1 == 1)
 
@@ -72,11 +81,13 @@ def _drying_hazard(tray: dict[str, Any]) -> str | None:
         return sub_brand or ftype
     if "PLA" in typed_in.upper():
         return typed_in
-    if not ftype and (filament_id.startswith("GFA") or filament_id in PLA_GENERIC_IDS):
+    if not ftype and (filament_id.startswith(PLA_ID_FAMILY) or filament_id in PLA_IDS):
         return f"PLA {filament_id}"
-    if not (ftype or sub_brand or filament_id or typed_in):
-        return "unknown filament"
-    return None
+    if ftype or sub_brand or typed_in:
+        return None
+    if filament_id.startswith(NON_PLA_ID_FAMILIES) or filament_id in NON_PLA_IDS:
+        return None
+    return f"unknown filament {filament_id}".strip()
 
 
 def _heated_slots(unit: dict[str, Any], zone_id: int | None) -> set[int] | None:
@@ -119,11 +130,11 @@ def validate_drying_safety(
 
     spools = [(t.get("ui_slot"), t) for t in unit["trays"]]
     if unit.get("zones"):
-        spools += [
-            (256 - t["slot_id"], t)
-            for t in (snapshot.get("ams") or {}).get("virtual_slots") or []
-            if t.get("slot_id") in WIDE_SPOOL_IDS
-        ]
+        typed_in = {ui_slot: t.get("manual_material") for ui_slot, t in spools}
+        for t in (snapshot.get("ams") or {}).get("virtual_slots") or []:
+            if t.get("slot_id") in WIDE_SPOOL_IDS:
+                ui_slot = 256 - t["slot_id"]
+                spools.append((ui_slot, {**t, "manual_material": typed_in.get(ui_slot)}))
     heated = _heated_slots(unit, zone_id)
     conflicts = [
         f"Slot {ui_slot} ({hazard})"

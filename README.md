@@ -90,7 +90,7 @@ When registering via `POST /api/printers` without an `id`, the backend derives a
 
 These checks are the same for the web UI, the API and both CLI modes. `dry_run=true` previews skip the first two.
 
-- **State unknown (`503`, CLI exit `1`):** no full status report since the last connect. `pause`, `stop`, stopping a dryer and setting a heater to `0` are never held back by this.
+- **State unknown (`503`, CLI exit `1`):** no full status report since the last connect. `pause`, `stop`, stopping a dryer and setting a heater to `0` are never held back by this. In CLI `--mode direct` they still need the printer to answer at least once, since silence can mean a wrong serial.
 - **Job active (`422`, CLI exit `3`):** new prints, homing, jogging and tool changes are refused while a job is running or paused. Extruding, loading, unloading and reading RFID are refused while it is running and allowed during a pause.
 - **Drying at 55 °C or more (`422`, CLI exit `3`):** refused when the heated bay holds PLA or a spool the hub cannot identify, or when the printer has not reported that AMS unit. The drying command has no zone field and the AMS 3H heats its two-slot bay, so that bay is checked whatever `zone_id` says. Set the filament type of an unidentified spool, or pass `force_override=true`.
 - **Unknown field, query or parameter (`422` / `400`, CLI exit `2`):** a misspelled name such as `dryRun` is an error and nothing is sent.
