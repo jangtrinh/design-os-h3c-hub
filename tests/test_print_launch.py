@@ -88,12 +88,31 @@ def test_every_filament_of_the_plate_needs_a_slot(make_hub, full_report, studio_
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-@pytest.mark.parametrize("mapping", [[0], [-1, -1, 8], [28, 37]])
+@pytest.mark.parametrize("mapping", [[0], [-1, -1, 8], [28, 37], [28, -2]])
 def test_a_slot_the_printer_does_not_have_is_refused(make_hub, full_report, studio_root, uploads, mapping, dry_run):
     hub = make_hub(full_report, studio_root)
     response = _launch(hub, ams_mapping=mapping, dry_run=dry_run)
     assert response.status_code == 400, response.text
     assert "28, 29" in response.json()["detail"]
+    assert uploads == [] and hub.link.commands == []
+
+
+@pytest.mark.parametrize(
+    "slice_info",
+    ["<plate>", BLACK_ONLY.replace('id="3"', 'id="0"'), BLACK_ONLY.replace('id="3"', 'id="x"'), BLACK_ONLY.replace('id="3" ', "")],
+)
+def test_a_damaged_filament_list_is_not_printed(make_hub, full_report, studio_root, uploads, slice_info):
+    _write_3mf(studio_root / "products" / "demo" / "print" / "damaged-sliced.3mf", (1,), slice_info)
+    hub = make_hub(full_report, studio_root)
+    assert _launch(hub, variant_id="damaged-sliced", ams_mapping=[-1, 28]).status_code == 400
+    assert uploads == [] and hub.link.commands == []
+
+
+def test_a_filament_list_with_a_bad_checksum_is_not_printed(make_hub, full_report, studio_root, uploads):
+    path = studio_root / "products" / "demo" / "print" / "demo-black-sliced.3mf"
+    path.write_bytes(path.read_bytes().replace(b'color="#000000"', b'color="#000001"', 1))
+    hub = make_hub(full_report, studio_root)
+    assert _launch(hub, variant_id="demo-black-sliced", ams_mapping=[-1, -1, 29]).status_code == 400
     assert uploads == [] and hub.link.commands == []
 
 

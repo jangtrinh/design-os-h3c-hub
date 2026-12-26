@@ -42,10 +42,10 @@ def require_slot_per_filament(path: Path, plate_index: int, ams_mapping: list[in
     try:
         with zipfile.ZipFile(path) as zf:
             used = StudioBridge._parse_sliced_filaments(zf).get(plate_index, [])
-    except (ET.ParseError, KeyError, ValueError) as exc:
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, ValueError) as exc:
         raise ValueError(f"{path.name} has an unreadable filament list") from exc
     for number in (f["id"] for f in used):
-        if number > len(ams_mapping) or ams_mapping[number - 1] < 0:
+        if not 1 <= number <= len(ams_mapping) or ams_mapping[number - 1] < 0:
             raise ValueError(
                 f"Plate {plate_index} uses filament {number}, but ams_mapping gives it no slot. "
                 "Give one number per filament of the file, -1 if unused"

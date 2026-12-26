@@ -8,6 +8,7 @@ import zipfile
 
 import pytest
 
+from backend.protocol.ams_slots import check_slots_exist
 from backend.studio_bridge import StudioBridge
 
 WHITE, ORANGE, BLACK = "#FFFFFF", "#FF671F", "#000000"
@@ -115,3 +116,11 @@ def test_slots_are_numbered_by_ams_unit(studio, unit_id, expected):
 
 def test_an_ams_unit_with_unknown_numbering_has_no_mapping(studio):
     assert _mappings(studio.get_plates("demo", printer_snapshot=_loaded(128, s1=BLACK)))[2] is None
+
+
+@pytest.mark.parametrize("trays", [[], [{"ui_slot": 1}]])
+def test_slots_are_not_judged_next_to_a_unit_with_unknown_numbering(trays):
+    regular = {"unit_id_int": 0, "trays": [{"ui_slot": 1}]}
+    with pytest.raises(ValueError, match="slot 16"):
+        check_slots_exist([16], {"ams": {"units": [regular]}})
+    check_slots_exist([16], {"ams": {"units": [regular, {"unit_id_int": 128, "trays": trays}]}})

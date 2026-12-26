@@ -23,9 +23,9 @@ def check_slots_exist(ams_mapping: list[int], snapshot: dict[str, Any]) -> None:
     """Raise ValueError if ams_mapping names a slot that the printer did not report."""
     units = (snapshot.get("ams") or {}).get("units") or []
     slots = [print_slot(unit, tray) for unit in units for tray in unit.get("trays") or []]
-    if not slots or None in slots:
+    if not slots or None in slots or any(unit.get("unit_id_int") not in _FIRST_SLOT for unit in units):
         return
-    wrong = [n for n in ams_mapping if n >= 0 and n not in slots and n not in _EXTERNAL_SPOOLS]
+    wrong = [n for n in ams_mapping if n != -1 and n not in slots and n not in _EXTERNAL_SPOOLS]
     if wrong:
         raise ValueError(
             f"ams_mapping names slot {wrong[0]}, which this printer does not have. "
