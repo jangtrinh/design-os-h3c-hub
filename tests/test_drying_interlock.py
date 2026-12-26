@@ -102,6 +102,16 @@ def test_spool_of_unknown_material_blocks_until_overridden(make_hub, full_report
     assert _dry(hub, zone_id=0, force_override=True).status_code == 200
 
 
+@pytest.mark.parametrize("params", [{"zone_id": 0}, {}])
+def test_heated_slot_missing_from_the_report_blocks(make_hub, full_report, params):
+    trays = full_report["ams"]["ams"][0]["tray"]
+    trays[:] = [t for t in trays if str(t["id"]) != str(DRYER_SLOT)]
+    hub = make_hub(full_report)
+    response = _dry(hub, **params)
+    _assert_blocked(hub, response)
+    assert "Slot 6 (not reported)" in response.json()["detail"]["message"]
+
+
 def test_unit_the_printer_never_reported_blocks(make_hub, full_report):
     hub = make_hub(full_report)
     _assert_blocked(hub, _dry(hub, ams_id=0))

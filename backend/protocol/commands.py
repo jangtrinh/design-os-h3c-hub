@@ -130,6 +130,8 @@ def validate_drying_safety(
         for ui_slot, tray in spools
         if (heated is None or ui_slot in heated) and (hazard := _drying_hazard(tray))
     ]
+    expected = heated or {s for z in unit.get("zones") or [] for s in z.get("ui_slots") or []}
+    conflicts += [f"Slot {s} (not reported)" for s in sorted(expected - {slot for slot, _ in spools})]
     if conflicts:
         raise SafetyInterlockError(
             f"Safety interlock: cannot dry at {temp_c} °C because PLA or unidentified spools are in the heated bay "
