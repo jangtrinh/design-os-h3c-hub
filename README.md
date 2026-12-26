@@ -84,6 +84,17 @@ When registering via `POST /api/printers` without an `id`, the backend derives a
 | **Cloud** (`read_only_cloud`) | Default Cloud-bound mode (`MQTT_SIGNATURE_REQUIRED = 1`) | Full live telemetry, AMS / SwapTek state, HMS decoding, and `dry_run=true` payload previews. Write commands (`POST /api/printers/{id}/command`) return HTTP `409 Conflict`. |
 | **LAN Liveview** | `Network -> LAN Only Liveview` enabled (Cloud stays active) | Adds local `RTSPS:322` camera streaming (`backend/protocol/camera_service.py`) while keeping Cloud access. |
 | **LAN + Dev Mode** (`unlocked_lan_dev`) | `LAN Only Mode` + `Developer Mode` enabled (`MQTT_SIGNATURE_REQUIRED = 0`) | Unlocks local commands (pause/stop, lights, fans, temperatures, AMS drying with PLA safety interlock, and `FTPS:990` `.3mf` upload + `project_file` print start with `bed_clear_confirmed=true`). |
+| **Not ready** (`offline`) | Not connected, or no full status report yet on this connection | Telemetry is shown as it arrives. Writes return HTTP `503` until the printer has reported its mode, job and spools. |
+
+### When a write is refused
+
+These checks are the same for the web UI, the API and both CLI modes. `dry_run=true` previews skip the first two.
+
+- **State unknown (`503`, CLI exit `1`):** no full status report since the last connect. `pause`, `stop`, stopping a dryer and setting a heater to `0` are never held back by this.
+- **Job active (`422`, CLI exit `3`):** new prints, homing, jogging and tool changes are refused while a job is running or paused. Extruding, loading, unloading and reading RFID are refused while it is running and allowed during a pause.
+- **Drying at 55 °C or more (`422`, CLI exit `3`):** refused when the heated bay holds PLA or a spool the hub cannot identify, or when the printer has not reported that AMS unit. The drying command has no zone field and the AMS 3H heats its two-slot bay, so that bay is checked whatever `zone_id` says. Set the filament type of an unidentified spool, or pass `force_override=true`.
+- **Unknown field, query or parameter (`422` / `400`, CLI exit `2`):** a misspelled name such as `dryRun` is an error and nothing is sent.
+- **Studio print (`404` / `400`):** the named 3MF variant must exist and contain G-code for the chosen plate.
 
 ---
 
@@ -117,7 +128,7 @@ Control and monitor printers directly from the terminal without opening the web 
 | `0` | Success |
 | `1` | Network / transport error (unreachable printer, MQTT auth failure, Hub daemon unavailable, FTPS / TCP 6000 error) |
 | `2` | Validation or CLI input error (invalid arguments, missing `--bed-clear`, ambiguous or missing printer) |
-| `3` | Hardware safety interlock triggered (e.g. AMS drying `>= 55 C` with PLA in bay, or cold nozzle extrusion/retraction `< 170 C` without `--force`) |
+| `3` | Hardware safety interlock triggered (e.g. AMS drying `>= 55 C` with PLA in bay, cold nozzle extrusion/retraction `< 170 C` without `--force`, or homing / jogging / printing over an active job) |
 | `4` | Blocked by read-only Cloud Mode (`read_only_cloud`; enable LAN-Only + Developer Mode to unlock writes) |
 
 ### Command Reference
