@@ -10,6 +10,10 @@ class SafetyInterlockError(ValueError):
     """Raised when a physical hardware safety rule blocks a command."""
 
 
+class PrinterStateUnknownError(ConnectionError):
+    """Raised when a write is refused because the printer has not reported its full state yet."""
+
+
 PLA_SOFTENING_C = 55
 PLA_GENERIC_IDS = frozenset({"GFL00", "GFL01", "GFL03", "GFL04", "GFL05", "GFL95", "GFL96", "GFL98", "GFL99"})
 # A 2.85 mm spool on the AMS 3H rack is reported as virtual slot 255 - slot; 254 and 255 are the external spool.
@@ -590,3 +594,26 @@ def build_command_payloads(
         raise ValueError(f"{action}: missing parameter {exc}") from exc
     except (TypeError, OverflowError) as exc:
         raise ValueError(f"{action}: invalid parameter value ({exc})") from exc
+
+
+def _only_stops_something(action: str, params: dict[str, Any]) -> bool:
+    if action in {"pause", "stop"}:
+        return True
+    if action == "ams_drying":
+        return int(params.get("mode", 1)) == 0
+    return action == "set_temperature" and int(params["temp_c"]) == 0
+
+
+def check_send_allowed(action: str, params: dict[str, Any], snapshot: dict[str, Any]) -> None:
+    """Last check before a real write (MQTT command or file transfer); previews skip it.
+
+    Expects params that build_command_payloads accepted. Stopping a print, a dryer or a heater is
+    never refused here: that has to work even when nothing else is known about the printer.
+    """
+    if _only_stops_something(action, params):
+        return
+    if snapshot.get("control_mode", "offline") == "offline":
+        raise PrinterStateUnknownError(
+            "The printer has not sent a full status report since it connected, so its mode, job and spools "
+            "are unknown. Refresh the printer and try again; pause, stop and turning heat off still work."
+        )

@@ -116,6 +116,7 @@ class FakePrinterLink:
     def __init__(self, *_args: Any, **_kwargs: Any) -> None:
         self.on_connect = self.on_disconnect = self.on_message = None
         self.requests: list[dict[str, Any]] = []
+        self.answers: list[dict[str, Any]] = []  # frames replayed when the hub asks for a full report
         self.delivers = True
         self._up = False
 
@@ -140,7 +141,11 @@ class FakePrinterLink:
         return self._up
 
     def publish(self, _topic: str, payload: str, qos: int = 0) -> _Published:
-        self.requests.append(json.loads(payload))
+        request = json.loads(payload)
+        self.requests.append(request)
+        if "pushing" in request:
+            for frame in self.answers:
+                self.report(frame)
         return _Published(self.delivers)
 
     @property
@@ -167,6 +172,12 @@ class LiveHub:
     @property
     def link(self) -> FakePrinterLink:
         return self.links[-1]
+
+    def wait_for_link(self, count: int = 1) -> None:
+        deadline = time.monotonic() + 4
+        while not (len(self.links) >= count and self.link.is_connected()):
+            assert time.monotonic() < deadline, "the hub never connected"
+            time.sleep(0.01)
 
     def command(self, action: str, params: dict[str, Any] | None = None, **body: Any) -> Any:
         return self.api.post(
@@ -215,12 +226,11 @@ def make_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         api = TestClient(app, base_url=HUB_URL)
         api.__enter__()
         opened.append(api)
-        deadline = time.monotonic() + 3
-        while not (links and links[-1].is_connected()) and time.monotonic() < deadline:
-            time.sleep(0.01)
+        hub = LiveHub(api, links, store)
+        hub.wait_for_link()
         if first_report is not None:
-            links[-1].report(first_report)
-        return LiveHub(api, links, store)
+            hub.link.report(first_report)
+        return hub
 
     yield _make
     for api in opened:

@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import ftplib
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -21,7 +21,7 @@ from backend.config import (
     sanitize_value,
 )
 from backend.protocol.camera_service import CameraService
-from backend.protocol.commands import SUPPORTED_ACTIONS, SafetyInterlockError
+from backend.protocol.commands import SUPPORTED_ACTIONS, SafetyInterlockError, check_send_allowed
 from backend.protocol.discovery import discover_printers, test_mqtt_connection
 from backend.protocol.ftps_client import delete_file_ftps, list_files_ftps, upload_file_ftps
 from backend.protocol.hms_decoder import HMSDecoder
@@ -109,6 +109,26 @@ def create_app(
         if rec is None:
             raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
         return rec
+
+    @app.exception_handler(CommandBlockedError)
+    async def command_blocked(_request: Request, exc: CommandBlockedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"error": exc.code, "message": str(exc), "payloads": exc.payloads},
+        )
+
+    @contextmanager
+    def _send_errors_as_http() -> Iterator[None]:
+        try:
+            yield
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SafetyInterlockError as exc:
+            raise HTTPException(status_code=422, detail={"error": "safety_interlock", "message": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     def _validate_remote_path(raw_path: str, *, allow_root: bool) -> str:
         if "\x00" in raw_path or "\\" in raw_path:
@@ -202,24 +222,9 @@ def create_app(
         return {"actions": list(SUPPORTED_ACTIONS)}
 
     @app.post("/api/printers/{printer_id}/command")
-    def run_command(printer_id: str, body: CommandRequest) -> Any:
-        try:
-            return manager.execute_command(
-                printer_id, body.action, body.params, dry_run=body.dry_run
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except SafetyInterlockError as exc:
-            raise HTTPException(status_code=422, detail={"error": "safety_interlock", "message": str(exc)}) from exc
-        except CommandBlockedError as exc:
-            return JSONResponse(
-                status_code=409,
-                content={"error": exc.code, "message": str(exc), "payloads": exc.payloads},
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except ConnectionError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+    def run_command(printer_id: str, body: CommandRequest) -> dict[str, Any]:
+        with _send_errors_as_http():
+            return manager.execute_command(printer_id, body.action, body.params, dry_run=body.dry_run)
 
     @app.get("/api/printers/{printer_id}/audit")
     def get_audit(printer_id: str, limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
@@ -295,6 +300,12 @@ def create_app(
                 status_code=409,
                 content={"error": "read_only_cloud", "message": msg, "payloads": []},
             )
+
+        try:
+            check_send_allowed("delete_file", {}, snap or {})
+        except ConnectionError as exc:
+            store.log_audit(printer_id, "delete_file", {"path": remote_path}, [], "error_offline", str(exc))
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         sn, code = resolve_printer_credentials(rec)
         try:
@@ -459,20 +470,26 @@ def create_app(
         }
 
         if body.dry_run:
-            res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=True)
+            with _send_errors_as_http():
+                res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=True)
             res["upload"] = {"local_path": str(local_3mf), "remote_path": remote_name, "bytes": local_3mf.stat().st_size}
             return res
 
         if not body.bed_clear_confirmed:
             raise HTTPException(status_code=400, detail="bed_clear_confirmed must be true before launching a print")
 
-        if snap.get("control_mode") == "read_only_cloud":
-            # Execute guard consistently without touching FTPS
-            return run_command(printer_id, CommandRequest(action="project_file", params=cmd_params, dry_run=False))
-
-        _, code = resolve_printer_credentials(rec)
-        uploaded_bytes = upload_file_ftps(rec["ip"], code, local_3mf, f"/{remote_name}")
-        res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=False)
+        with _send_errors_as_http():
+            manager.ensure_can_send(printer_id, "project_file", cmd_params)
+        sn, code = resolve_printer_credentials(rec)
+        try:
+            uploaded_bytes = upload_file_ftps(rec["ip"], code, local_3mf, f"/{remote_name}")
+        except (*ftplib.all_errors, OSError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=sanitize_value(f"FTPS upload failed: {exc}", serial=sn, access_code=code),
+            ) from exc
+        with _send_errors_as_http():
+            res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=False)
         res["upload"] = {"remote_path": remote_name, "bytes": uploaded_bytes}
         return res
 

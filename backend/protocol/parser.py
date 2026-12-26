@@ -222,8 +222,13 @@ def parse_printer_snapshot(
     connected: bool = False,
     last_seen_iso: str | None = None,
     access_code: str = "",
+    state_complete: bool = True,
 ) -> dict[str, Any]:
-    """Build normalized, sanitized Hub state JSON from raw MQTT telemetry."""
+    """Build normalized, sanitized Hub state JSON from raw MQTT telemetry.
+
+    Pass state_complete=False while only partial reports have arrived: the mode bits may be missing,
+    so the printer must not be presented as writable.
+    """
     model = (printer_record.get("model") or "H3C").upper()
     caps = get_model_capabilities(model)
     serial = str(printer_record.get("serial") or "")
@@ -267,7 +272,10 @@ def parse_printer_snapshot(
     else:
         sig_required = (flag3_int & PrintFlag3Values.AUTHORIZATION_CONTROL_ENABLED) != 0
     remote_drying_supported = (fun2_int & PrintFun2Values.REMOTE_DRYING) != 0 if p.get("fun2") else False
-    control_mode = "read_only_cloud" if sig_required else "unlocked_lan_dev"
+    if sig_required:
+        control_mode = "read_only_cloud"
+    else:
+        control_mode = "unlocked_lan_dev" if connected and state_complete else "offline"
 
     # Job & progress
     gcode_state = str(p.get("gcode_state") or "IDLE")

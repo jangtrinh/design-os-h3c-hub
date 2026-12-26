@@ -12,9 +12,9 @@ from typing import Any
 import paho.mqtt.client as mqtt
 
 from backend.config import MQTT_PORT, resolve_printer_credentials
-from backend.protocol.commands import SafetyInterlockError, build_command_payloads
+from backend.protocol.commands import SafetyInterlockError, build_command_payloads, check_send_allowed
 from backend.protocol.hms_decoder import HMSDecoder
-from backend.protocol.parser import deep_merge_print_state, parse_printer_snapshot
+from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
 from backend.storage import HubStorage
 
 
@@ -27,6 +27,17 @@ class CommandBlockedError(RuntimeError):
         self.payloads = payloads
 
 
+def confirm_published(info: mqtt.MQTTMessageInfo, timeout: float = 5.0) -> None:
+    """Raise unless the message really left; wait_for_publish returns silently when it times out."""
+    try:
+        info.wait_for_publish(timeout=timeout)
+        delivered = info.is_published()
+    except (RuntimeError, ValueError) as exc:
+        raise ConnectionError(f"The command was not delivered to the printer: {exc}") from exc
+    if not delivered:
+        raise ConnectionError("The command was not delivered to the printer within the time limit.")
+
+
 class PrinterWorker:
     """Single printer MQTT connection running on paho-mqtt's network thread."""
 
@@ -37,6 +48,7 @@ class PrinterWorker:
         self.serial = ""
         self.access_code = ""
         self.connected = False
+        self.state_complete = False  # a full report has arrived on the current connection
         self.last_seen_iso: str | None = None
         self.raw_print: dict[str, Any] = {}
         self.last_snapshot: dict[str, Any] | None = None
@@ -46,6 +58,11 @@ class PrinterWorker:
         self._last_sample_ts = 0.0
         self._last_broadcast_ts = 0.0
         self._thread: threading.Thread | None = None
+
+    def _set_link(self, up: bool) -> None:
+        with self._lock:
+            self.connected = up
+            self.state_complete = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -76,8 +93,8 @@ class PrinterWorker:
                 self.serial, self.access_code = resolve_printer_credentials(rec)
                 self._connect_and_loop()
                 backoff = 2.0
-            except Exception as exc:
-                self.connected = False
+            except Exception:
+                self._set_link(False)
                 self._emit_snapshot(force=True)
                 if self._stop_event.wait(backoff):
                     break
@@ -98,7 +115,7 @@ class PrinterWorker:
 
         def on_connect(cli: mqtt.Client, _ud: Any, _flags: Any, rc: Any, _props: Any = None) -> None:
             if str(rc) in {"0", "Success"}:
-                self.connected = True
+                self._set_link(True)
                 cli.subscribe(f"device/{self.serial}/report", qos=0)
                 cli.publish(
                     f"device/{self.serial}/request",
@@ -106,7 +123,7 @@ class PrinterWorker:
                 )
 
         def on_disconnect(_cli: mqtt.Client, _ud: Any, _flags: Any, _rc: Any, _props: Any = None) -> None:
-            self.connected = False
+            self._set_link(False)
             self._emit_snapshot(force=True)
 
         def on_message(_cli: mqtt.Client, _ud: Any, msg: mqtt.MQTTMessage) -> None:
@@ -117,10 +134,13 @@ class PrinterWorker:
             if not isinstance(data, dict) or not isinstance(data.get("print"), dict):
                 return
             with self._lock:
-                self.raw_print = deep_merge_print_state(self.raw_print, data["print"])
+                first_full = not self.state_complete and is_full_report(data["print"])
+                # The first full report replaces whatever was remembered from an earlier connection.
+                self.raw_print = deep_merge_print_state({} if first_full else self.raw_print, data["print"])
+                self.state_complete = self.state_complete or first_full
                 self.last_seen_iso = datetime.now(timezone.utc).isoformat()
                 self.connected = True
-            self._emit_snapshot(force=False)
+            self._emit_snapshot(force=first_full)
 
         client.on_connect = on_connect
         client.on_disconnect = on_disconnect
@@ -142,7 +162,7 @@ class PrinterWorker:
                 client.disconnect()
             except Exception:
                 pass
-            self.connected = False
+            self._set_link(False)
 
     def request_pushall(self) -> None:
         if self._client and self._client.is_connected() and self.serial:
@@ -157,7 +177,7 @@ class PrinterWorker:
         topic = f"device/{self.serial}/request"
         for payload in payloads:
             info = self._client.publish(topic, json.dumps(payload), qos=0)
-            info.wait_for_publish(timeout=5.0)
+            confirm_published(info)
 
     def build_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -171,6 +191,7 @@ class PrinterWorker:
                 connected=self.connected,
                 last_seen_iso=self.last_seen_iso,
                 access_code=self.access_code,
+                state_complete=self.state_complete,
             )
             self.last_snapshot = snap
             return snap
@@ -281,16 +302,7 @@ class MqttManager:
         dry_run: bool = False,
     ) -> dict[str, Any]:
         params = params or {}
-        snap = self.get_snapshot(printer_id)
-        if snap is None:
-            raise KeyError(f"Unknown printer: {printer_id}")
-
-        try:
-            payloads = build_command_payloads(action, params, snapshot=snap)
-        except SafetyInterlockError as exc:
-            self.storage.log_audit(printer_id, action, params, [], "blocked_safety", str(exc))
-            raise
-
+        snap, payloads = self._build(printer_id, action, params)
         control_mode = snap.get("control_mode", "offline")
         if dry_run:
             entry = self.storage.log_audit(
@@ -304,7 +316,47 @@ class MqttManager:
                 "audit": entry,
             }
 
-        if control_mode == "read_only_cloud":
+        worker = self._authorize(printer_id, action, params, payloads, snap)
+        try:
+            worker.publish_payloads(payloads)
+        except ConnectionError as exc:
+            self.storage.log_audit(printer_id, action, params, payloads, "error_offline", str(exc))
+            raise
+        entry = self.storage.log_audit(printer_id, action, params, payloads, "sent", "Published to MQTT")
+        return {
+            "ok": True,
+            "dry_run": False,
+            "control_mode": control_mode,
+            "payloads": payloads,
+            "audit": entry,
+        }
+
+    def ensure_can_send(self, printer_id: str, action: str, params: dict[str, Any]) -> None:
+        """Run every check of a real send without sending, for callers that transfer a file first."""
+        snap, payloads = self._build(printer_id, action, params)
+        self._authorize(printer_id, action, params, payloads, snap)
+
+    def _build(
+        self, printer_id: str, action: str, params: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        snap = self.get_snapshot(printer_id)
+        if snap is None:
+            raise KeyError(f"Unknown printer: {printer_id}")
+        try:
+            return snap, build_command_payloads(action, params, snapshot=snap)
+        except SafetyInterlockError as exc:
+            self.storage.log_audit(printer_id, action, params, [], "blocked_safety", str(exc))
+            raise
+
+    def _authorize(
+        self,
+        printer_id: str,
+        action: str,
+        params: dict[str, Any],
+        payloads: list[dict[str, Any]],
+        snap: dict[str, Any],
+    ) -> PrinterWorker:
+        if snap.get("control_mode") == "read_only_cloud":
             msg = (
                 "Printer is currently in Cloud Mode (MQTT_SIGNATURE_REQUIRED=1). "
                 "Local unsigned MQTT write commands are rejected by Bambu firmware. "
@@ -314,17 +366,14 @@ class MqttManager:
             raise CommandBlockedError("read_only_cloud", msg, payloads)
 
         w = self.workers.get(printer_id)
-        if w is None or not w.connected:
-            msg = f"Printer '{printer_id}' is not connected over MQTT."
-            self.storage.log_audit(printer_id, action, params, payloads, "error_offline", msg)
-            raise ConnectionError(msg)
-
-        w.publish_payloads(payloads)
-        entry = self.storage.log_audit(printer_id, action, params, payloads, "sent", "Published to MQTT")
-        return {
-            "ok": True,
-            "dry_run": False,
-            "control_mode": control_mode,
-            "payloads": payloads,
-            "audit": entry,
-        }
+        try:
+            if w is None or not w.connected:
+                raise ConnectionError(f"Printer '{printer_id}' is not connected over MQTT.")
+            check_send_allowed(action, params, snap)
+        except SafetyInterlockError as exc:
+            self.storage.log_audit(printer_id, action, params, payloads, "blocked_safety", str(exc))
+            raise
+        except ConnectionError as exc:
+            self.storage.log_audit(printer_id, action, params, payloads, "error_offline", str(exc))
+            raise
+        return w

@@ -461,6 +461,7 @@ def test_api_actions_and_ftps_file_routes(tmp_path, monkeypatch, h3c_sample_payl
     worker.serial = "32XC0000000001"
     worker.access_code = "TOPSECRET"
     worker.connected = True
+    worker.state_complete = True
     worker.raw_print = dict(h3c_sample_payload)
     mgr.workers["h3c-main"] = worker
     app = app_mod.create_app(
