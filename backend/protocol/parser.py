@@ -34,10 +34,14 @@ def is_full_report(print_payload: dict[str, Any]) -> bool:
     return print_payload.get("command") == "push_status" and not print_payload.get("msg")
 
 
-def _still_identified(slot: dict[str, Any]) -> bool:
-    """Bit 0 of the state is "spool in slot", bit 1 "its filament data is known"; the old enum's 3 means loaded."""
+def _still_identified(name: str, slot: dict[str, Any]) -> bool:
+    """Bit 0 of the state is "spool in slot", bit 1 "its filament data is known"; the old enum's 3 means loaded.
+
+    Wide spools are reported as 257, without bit 1, even when their filament data is known.
+    """
+    needed = 0b01 if name == "vir_slot" else 0b11
     state = _to_int(slot.get("state"))
-    return state is not None and state & 0b11 == 0b11
+    return state is not None and state & needed == needed
 
 
 def _merge_keyed_list(name: str, base: list[Any], delta: list[Any], id_field: str) -> list[Any]:
@@ -46,7 +50,7 @@ def _merge_keyed_list(name: str, base: list[Any], delta: list[Any], id_field: st
         if not isinstance(item, dict):
             continue
         key = str(item.get(id_field))
-        emptied = name in {"tray", "vir_slot"} and item.keys() <= {"id", "state"} and not _still_identified(item)
+        emptied = name in {"tray", "vir_slot"} and item.keys() <= {"id", "state"} and not _still_identified(name, item)
         out[key] = copy.deepcopy(item) if emptied or key not in out else _merge_dict(out[key], item, partial=True)
     return list(out.values())
 

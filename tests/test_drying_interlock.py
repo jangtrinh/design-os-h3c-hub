@@ -72,6 +72,17 @@ def test_state_change_of_a_loaded_spool_keeps_what_is_known_about_it(make_hub, f
     _assert_blocked(hub, _dry(hub, zone_id=0))
 
 
+def test_state_change_of_a_wide_spool_keeps_what_is_known_about_it(make_hub, full_report):
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT), "tray_type": "PLA", "state": 257}]
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT] = {"id": str(DRYER_SLOT), "state": 8}
+    hub = make_hub(full_report)
+    hub.store.set_manual_spool("lab", "32", DRYER_SLOT + 1, remain_g=500, material="PETG")
+    hub.link.report({"command": "push_status", "msg": 1, "vir_slot": [{"id": str(255 - DRYER_SLOT), "state": 257}]})
+    _assert_blocked(hub, _dry(hub, zone_id=0))
+    hub.link.report({"command": "push_status", "msg": 1, "vir_slot": [{"id": str(255 - DRYER_SLOT), "state": 256}]})
+    assert _dry(hub, zone_id=0).status_code == 200
+
+
 @pytest.mark.parametrize("zone_info", [None, []])
 def test_wide_spool_counts_when_the_rack_reports_no_zones(make_hub, full_report, zone_info):
     unit = full_report["ams"]["ams"][0]
