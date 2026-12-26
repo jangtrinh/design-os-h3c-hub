@@ -51,7 +51,7 @@ CALLER_SHAPES = [
     (
         "project_file",
         {
-            "remote_path": "a.3mf", "plate": 1, "ams_mapping": [0], "bed_leveling": True, "flow_cali": True,
+            "remote_path": "a.3mf", "plate": 1, "ams_mapping": [28], "bed_leveling": True, "flow_cali": True,
             "timelapse": True, "use_ams": True, "subtask_name": "a_P1",
         },
     ),

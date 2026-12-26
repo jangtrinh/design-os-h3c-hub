@@ -35,7 +35,7 @@ def ftps_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ("chamber_light", {"on": True}),
         ("set_temperature", {"target": "nozzle", "temp_c": 220}),
         ("ams_drying", {"ams_id": 32, "temp_c": 45}),
-        ("project_file", {"remote_path": "a.3mf"}),
+        ("project_file", {"remote_path": "a.3mf", "ams_mapping": [28]}),
     ],
 )
 def test_writes_wait_for_the_first_full_report(make_hub, full_report, action, params):
@@ -180,9 +180,42 @@ def test_cli_does_not_upload_over_a_running_job(direct_cli, full_report, ftps_ca
     with zipfile.ZipFile(model, "w") as zf:
         zf.writestr("Metadata/plate_1.gcode", "G28\n")
     running = {**full_report, "gcode_state": "RUNNING"}
-    result, sent = direct_cli([running], "print", "file", str(model), "--bed-clear")
+    result, sent = direct_cli([running], "print", "file", str(model), "--ams-mapping", "28", "--bed-clear")
     assert result.exit_code == 3, result.output
     assert sent == [] and ftps_calls == []
+
+
+def _black_part(folder: Path) -> Path:
+    model = folder / "black.3mf"
+    with zipfile.ZipFile(model, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        zf.writestr(
+            "Metadata/slice_info.config",
+            '<config><plate><metadata key="index" value="1"/><filament id="3" color="#000000" used_g="80"/></plate></config>',
+        )
+    return model
+
+
+@pytest.mark.parametrize(("mapping", "reason"), [("28", "filament 3"), ("-1,-1,8", "28, 29")])
+def test_cli_does_not_upload_with_a_wrong_slot(direct_cli, full_report, ftps_calls, tmp_path, mapping, reason):
+    result, sent = direct_cli([full_report], "print", "file", str(_black_part(tmp_path)), "--ams-mapping", mapping, "--bed-clear")
+    assert result.exit_code == 2, result.output
+    assert reason in json.loads(result.stdout)["error"]
+    assert sent == [] and ftps_calls == []
+
+
+def test_cli_checks_the_slot_before_the_upload_when_it_uses_the_hub(monkeypatch, full_report, ftps_calls, tmp_path):
+    record = {"id": "lab", "name": "Lab", "model": "H3C", "ip": "192.0.2.50"}
+    store = storage_mod.HubStorage(db_path=tmp_path / "cli.db")
+    client = cli_client.HubClient(mode="hub", hub_url="http://hub.invalid", storage=store)
+    monkeypatch.setattr(client, "_use_hub", lambda: True)
+    monkeypatch.setattr(client, "_resolve_local_creds_for_ftps", lambda _pid: ("192.0.2.50", "32X0TEST000001", "TESTCODE1", True))
+    monkeypatch.setattr(client, "execute_command", lambda *_a, **_k: {"ok": True})
+    monkeypatch.setattr(client, "resolve_printer_id", lambda _pid: "lab")
+    monkeypatch.setattr(client, "get_status", lambda _pid: parse_printer_snapshot(record, full_report, connected=True))
+    with pytest.raises(cli_client.CliValidationError, match="28, 29"):
+        client.print_local_file("lab", _black_part(tmp_path), ams_mapping=[-1, -1, 8], bed_clear=True)
+    assert ftps_calls == []
 
 
 def test_cli_can_stop_and_read_without_a_full_report(direct_cli):

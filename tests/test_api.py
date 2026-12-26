@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+
+import pytest
 from conftest import HUB_URL
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.config import STUDIO_ROOT
 from backend.protocol.mqtt_manager import MqttManager, PrinterWorker
 from backend.storage import HubStorage
 from backend.studio_bridge import StudioBridge
@@ -58,6 +61,10 @@ def test_api_state_cloud_guard_and_dry_run(tmp_path, h3c_sample_payload):
         assert c200.json()["payloads"][0]["system"]["led_mode"] == "on"
 
 
+@pytest.mark.skipif(
+    not (STUDIO_ROOT / "CATALOG.json").is_file(),
+    reason="needs the optional print-studio repo, see BAMBU_STUDIO_REPO",
+)
 def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
     with _make_test_client(tmp_path, h3c_sample_payload) as client:
         cat = client.get("/api/studio/catalog")
@@ -68,7 +75,12 @@ def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
         assert log.status_code == 200
         assert len(log.json()["rows"]) >= 2
 
-        plates = client.get("/api/studio/plates?product=nodestack-service-pack-v19")
+        opened = client.get("/api/studio/plates?product=nodestack-service-pack-v19").json()
+        assert opened["selected_variant"]["is_sliced"] is True and len(opened["plates"]) == 12
+        assert all(len(p["ams_mapping"]) == 3 for p in opened["plates"] if p["ams_mapping"])
+
+        variant = "nodestack-service-pack-v19-xl-petg-h3c-black-drawers"
+        plates = client.get(f"/api/studio/plates?product=nodestack-service-pack-v19&variant={variant}")
         assert plates.status_code == 200
         pdata = plates.json()
         assert len(pdata["plates"]) == 12
@@ -77,6 +89,7 @@ def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
         assert p6["colors"][0]["color"] == "#000000"
         assert p6["readiness"]["status"] == "ready"
         assert p6["readiness"]["matches"][0]["best_slot"] == 2
+        assert p6["ams_mapping"] == [-1, -1, 29]
 
         thumb = client.get(p6["thumb_url"])
         assert thumb.status_code == 200

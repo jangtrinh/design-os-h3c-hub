@@ -95,6 +95,8 @@ These checks are the same for the web UI, the API and both CLI modes. `dry_run=t
 - **Drying at 55 °C or more (`422`, CLI exit `3`):** refused when the heated bay holds PLA or a spool the hub cannot identify, or when the printer has not reported that AMS unit. The drying command has no zone field and the AMS 3H heats its two-slot bay, so that bay is checked whatever `zone_id` says. Set the filament type of an unidentified spool, or pass `force_override=true`.
 - **Unknown field, query or parameter (`422` / `400`, CLI exit `2`):** a misspelled name such as `dryRun` is an error and nothing is sent.
 - **Studio print (`404` / `400`):** the named 3MF variant must exist and contain G-code for the chosen plate.
+- **AMS mapping (`400`, CLI exit `2`):** `ams_mapping` holds one slot number per filament of the file, `-1` if the plate does not use it. AMS 3H slots 1-9 are `28`-`36`, AMS 3P slots start at `37` and a regular AMS starts at `0`. A slot the printer did not report, or a used filament without a slot, is refused before the upload. For an H3C pass `--ams-mapping`, because the default is slot `0`.
+- **Colour not loaded (Queue view):** the Queue opens the sliced file named in the print plan and assigns an AMS slot to each filament of that file. When a colour is not loaded, or the AMS has not reported, it says so and both launch buttons stay disabled.
 
 ---
 
@@ -170,6 +172,7 @@ Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:
 | `BAMBU_HUB_HOST` | `127.0.0.1` | Bind host for Uvicorn (`backend/config.py`). |
 | `BAMBU_HUB_PORT` | `4109` | Bind port for Uvicorn (`backend/config.py`). |
 | `BAMBU_HUB_ALLOWED_HOSTS` | *(unset)* | Extra host names, separated by commas, that may be used to open the hub. `localhost`, `*.localhost`, IP addresses and `BAMBU_HUB_HOST` always work; other names get HTTP `403`. |
+| `BAMBU_HUB_ALLOW_PUBLIC_IP` | *(unset)* | Set to `1` to let the hub and the CLI connect to a printer at a public IP address. By default the access code is only sent to private, loopback, link-local and VPN (`100.64.0.0/10`) addresses. |
 | `BAMBU_HUB_DATA_DIR` | `./data` | Directory for SQLite DB (`bambu_hub.db`) and `media_cache/`. |
 | `BAMBU_STUDIO_REPO` | `../h3c-print-studio` | Optional local print-studio repo for `/api/studio/*`; returns `studio_configured: false` when absent. |
 | `BAMBU_STUDIO_CONF` | *(auto-detect)* | Explicit override path to `BambuStudio.conf` or `OrcaSlicer.conf`. |
@@ -185,6 +188,7 @@ Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:
 - **Single-Port Local Server:** `backend/app.py` (`create_app`) serves `/api/*`, `/ws`, and static SPA assets from `frontend/dist` on `http://127.0.0.1:4109`.
 - **Local Printer Protocols:** `MqttManager` / `PrinterWorker` maintain persistent `TLS:8883` MQTT connections (`backend/protocol/mqtt_manager.py`), alongside `FTPS:990` (`ftps_client.py`), `TCP:6000` (`media_tcp6000.py`), and `RTSPS:322` (`camera_service.py`).
 - **Zero-Secret APIs:** Access codes and raw serials stay on disk in local SQLite (`data/bambu_hub.db`) or local slicer `.conf` files. Discovery returns opaque `import_id` handles (`studio:<n>`), `mask_serial()` truncates serials to `XXXX***`, and `sanitize_value()` strips secrets from HTTP and WebSocket responses.
+- **Local Printers Only:** `backend/protocol/printer_address.py` checks the address before every connection that carries the access code. A host name is resolved once and the hub connects to the address it checked. See `BAMBU_HUB_ALLOW_PUBLIC_IP`.
 - **Local Callers Only:** The hub has no login. `backend/local_access.py` refuses requests that come from another web origin or use a host name the hub does not know (see `BAMBU_HUB_ALLOWED_HOSTS`).
 
 ---
@@ -202,3 +206,11 @@ uv run --no-sync pytest -q
 # Typecheck & build frontend SPA into frontend/dist
 pnpm --dir frontend run build
 ```
+
+`test_api_studio_bridge_real_repo` needs the optional print-studio repo (`BAMBU_STUDIO_REPO`) and is skipped without it.
+
+---
+
+## License
+
+[PolyForm Shield 1.0.0](LICENSE). The source is available to read, use and change, but not to build a competing product. Alert tables, printer pictures and the font come from other projects and keep their own licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

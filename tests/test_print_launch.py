@@ -10,12 +10,17 @@ import pytest
 from backend import app as app_mod
 
 
-def _write_3mf(path: Path, gcode_plates: tuple[int, ...]) -> None:
+BLACK_ONLY = '<plate><metadata key="index" value="1"/><filament id="3" color="#000000" used_g="80"/></plate>'
+
+
+def _write_3mf(path: Path, gcode_plates: tuple[int, ...], slice_info: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("3D/3dmodel.model", "<model/>")
         for plate in gcode_plates:
             zf.writestr(f"Metadata/plate_{plate}.gcode", "G28\n")
+        if slice_info:
+            zf.writestr("Metadata/slice_info.config", f"<config>{slice_info}</config>")
 
 
 @pytest.fixture
@@ -24,6 +29,7 @@ def studio_root(tmp_path: Path) -> Path:
     print_dir = root / "products" / "demo" / "print"
     _write_3mf(print_dir / "demo-sliced.3mf", (1, 2))
     _write_3mf(print_dir / "demo-black-drawers.3mf", ())
+    _write_3mf(print_dir / "demo-black-sliced.3mf", (1,), BLACK_ONLY)
     (print_dir / "broken.3mf").write_bytes(b"not a zip")
     _write_3mf(root / "print" / "outside.3mf", (1,))
     (print_dir / "h3c-print-plan.json").write_text(json.dumps({"production": {"sliced_plates": []}}))
@@ -38,7 +44,7 @@ def uploads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _launch(hub, **body):
-    request = {"product_id": "demo", "variant_id": "demo-sliced", "plate_index": 1, "bed_clear_confirmed": True, **body}
+    request = {"product_id": "demo", "variant_id": "demo-sliced", "plate_index": 1, "ams_mapping": [28], "bed_clear_confirmed": True, **body}
     return hub.api.post("/api/printers/lab/print-studio-plate", json=request)
 
 
@@ -71,6 +77,52 @@ def test_no_substitute_is_printed(make_hub, full_report, studio_root, uploads, b
     assert uploads == [] and hub.link.commands == []
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("mapping", [[29], [-1, -1], [29, -1, -1]])
+def test_every_filament_of_the_plate_needs_a_slot(make_hub, full_report, studio_root, uploads, mapping, dry_run):
+    hub = make_hub(full_report, studio_root)
+    response = _launch(hub, variant_id="demo-black-sliced", ams_mapping=mapping, dry_run=dry_run)
+    assert response.status_code == 400, response.text
+    assert "filament 3" in response.json()["detail"]
+    assert uploads == [] and hub.link.commands == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("mapping", [[0], [-1, -1, 8], [28, 37], [28, -2]])
+def test_a_slot_the_printer_does_not_have_is_refused(make_hub, full_report, studio_root, uploads, mapping, dry_run):
+    hub = make_hub(full_report, studio_root)
+    response = _launch(hub, ams_mapping=mapping, dry_run=dry_run)
+    assert response.status_code == 400, response.text
+    assert "28, 29" in response.json()["detail"]
+    assert uploads == [] and hub.link.commands == []
+
+
+@pytest.mark.parametrize(
+    "slice_info",
+    ["<plate>", BLACK_ONLY.replace('id="3"', 'id="0"'), BLACK_ONLY.replace('id="3"', 'id="x"'), BLACK_ONLY.replace('id="3" ', "")],
+)
+def test_a_damaged_filament_list_is_not_printed(make_hub, full_report, studio_root, uploads, slice_info):
+    _write_3mf(studio_root / "products" / "demo" / "print" / "damaged-sliced.3mf", (1,), slice_info)
+    hub = make_hub(full_report, studio_root)
+    assert _launch(hub, variant_id="damaged-sliced", ams_mapping=[-1, 28]).status_code == 400
+    assert uploads == [] and hub.link.commands == []
+
+
+def test_a_filament_list_with_a_bad_checksum_is_not_printed(make_hub, full_report, studio_root, uploads):
+    path = studio_root / "products" / "demo" / "print" / "demo-black-sliced.3mf"
+    path.write_bytes(path.read_bytes().replace(b'color="#000000"', b'color="#000001"', 1))
+    hub = make_hub(full_report, studio_root)
+    assert _launch(hub, variant_id="demo-black-sliced", ams_mapping=[-1, -1, 29]).status_code == 400
+    assert uploads == [] and hub.link.commands == []
+
+
+def test_the_mapping_reaches_the_printer_unchanged(make_hub, full_report, studio_root, uploads):
+    hub = make_hub(full_report, studio_root)
+    assert _launch(hub, variant_id="demo-black-sliced", ams_mapping=[-1, -1, 29]).status_code == 200
+    assert hub.link.commands[0]["print"]["ams_mapping"] == [-1, -1, 29]
+    assert _launch(hub, variant_id="demo-black-sliced", ams_mapping=[0], use_ams=False).status_code == 200
+
+
 def test_failed_upload_starts_nothing(make_hub, full_report, studio_root, monkeypatch):
     def refuse(*_args):
         raise OSError("connection refused, code TESTCODE1")
@@ -84,7 +136,7 @@ def test_failed_upload_starts_nothing(make_hub, full_report, studio_root, monkey
 
 
 MOTION = [
-    ("project_file", {"remote_path": "a.3mf"}),
+    ("project_file", {"remote_path": "a.3mf", "ams_mapping": [28]}),
     ("home", {}),
     ("move_axis", {"axis": "Z", "distance_mm": -50}),
     ("switch_tool", {"tool": 1}),

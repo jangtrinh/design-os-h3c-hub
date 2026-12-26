@@ -103,7 +103,7 @@ def test_command_builders(h3c_sample_payload):
 
     proj = build_command_payloads(
         "project_file",
-        {"remote_path": "test.3mf", "plate": 9, "ams_mapping": [1]},
+        {"remote_path": "test.3mf", "plate": 9, "ams_mapping": [29]},
         snap,
     )
     assert proj[0]["print"]["param"] == "Metadata/plate_9.gcode"

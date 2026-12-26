@@ -45,8 +45,9 @@ from backend.protocol.hms_decoder import HMSDecoder
 from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
 from backend.protocol.mqtt_manager import confirm_published
 from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
+from backend.protocol.printer_address import PublicAddressError, printer_address
 from backend.storage import HubStorage
-from backend.studio_bridge import require_sliced_plate
+from backend.studio_bridge import require_slot_per_filament, require_sliced_plate
 
 
 class CliTransportError(RuntimeError):
@@ -188,7 +189,7 @@ def fetch_direct_snapshot(
 
     try:
         try:
-            client.connect(clean_ip, MQTT_PORT, keepalive=15)
+            client.connect(printer_address(clean_ip), MQTT_PORT, keepalive=15)
         except (OSError, ssl.SSLError, TimeoutError) as exc:
             raise CliTransportError(
                 sanitize_value(
@@ -271,7 +272,7 @@ def _publish_direct_mqtt(
 
     try:
         try:
-            client.connect(ip, MQTT_PORT, keepalive=15)
+            client.connect(printer_address(ip), MQTT_PORT, keepalive=15)
         except (OSError, ssl.SSLError, TimeoutError) as exc:
             raise CliTransportError(
                 sanitize_value(
@@ -600,6 +601,10 @@ class HubClient:
             ipaddress.ip_address(clean_ip)
         except ValueError as exc:
             raise CliValidationError(f"Invalid IP address '{ip}'.") from exc
+        try:
+            printer_address(clean_ip)
+        except PublicAddressError as exc:
+            raise CliValidationError(str(exc)) from exc
 
         clean_model = (model or "H3C").strip().upper()
         clean_id = (printer_id or "").strip()
@@ -896,8 +901,11 @@ class HubClient:
             raise CliValidationError(
                 "Build plate confirmation required: pass --bed-clear (or use --dry-run to preview)."
             )
+        ams_mapping = ams_mapping if ams_mapping is not None else [0]
         try:
             require_sliced_plate(local_path, plate)
+            if use_ams:
+                require_slot_per_filament(local_path, plate, ams_mapping)
         except ValueError as exc:
             raise CliValidationError(str(exc)) from exc
 
@@ -906,7 +914,7 @@ class HubClient:
         cmd_params = {
             "remote_path": remote_name,
             "plate": plate,
-            "ams_mapping": ams_mapping if ams_mapping is not None else [0],
+            "ams_mapping": ams_mapping,
             "bed_leveling": bed_leveling,
             "flow_cali": flow_cali,
             "timelapse": timelapse,
@@ -931,6 +939,10 @@ class HubClient:
             if not snap.get("connected"):
                 raise CliTransportError(f"Printer '{pid}' is offline in Bambu Hub.")
             self._refuse_unsafe_send(pid, "project_file", cmd_params, [], snap, log=False)
+            try:
+                build_command_payloads("project_file", cmd_params, snapshot=snap)
+            except ValueError as exc:
+                raise CliValidationError(str(exc)) from exc
 
             ip, sn, code, _in_db = self._resolve_local_creds_for_ftps(pid)
             try:

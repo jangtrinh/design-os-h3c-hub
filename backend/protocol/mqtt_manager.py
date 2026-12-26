@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import json
+import logging
 import ssl
 import threading
 import time
@@ -20,7 +21,10 @@ from backend.protocol.parser import (
     is_full_report,
     parse_printer_snapshot,
 )
+from backend.protocol.printer_address import PublicAddressError, printer_address
 from backend.storage import HubStorage
+
+logger = logging.getLogger(__name__)
 
 
 class CommandBlockedError(RuntimeError):
@@ -100,7 +104,9 @@ class PrinterWorker:
                 self.serial, self.access_code = resolve_printer_credentials(rec)
                 self._connect_and_loop()
                 backoff = 2.0
-            except Exception:
+            except Exception as exc:
+                if isinstance(exc, PublicAddressError) and backoff == 2.0:
+                    logger.warning("Printer '%s' stays offline: %s", self.printer_id, exc)
                 self._set_link(False)
                 self._emit_snapshot(force=True)
                 if self._stop_event.wait(backoff):
@@ -152,7 +158,7 @@ class PrinterWorker:
         client.on_connect = on_connect
         client.on_disconnect = on_disconnect
         client.on_message = on_message
-        client.connect(self.record["ip"], MQTT_PORT, keepalive=30)
+        client.connect(printer_address(self.record["ip"]), MQTT_PORT, keepalive=30)
         client.loop_start()
 
         next_pushall = time.monotonic() + 60.0

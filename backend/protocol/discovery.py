@@ -19,6 +19,7 @@ from backend.config import (
     mask_serial,
 )
 from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
+from backend.protocol.printer_address import PublicAddressError, printer_address
 
 _SSDP_MCAST_ADDR = "239.255.255.250"
 _SSDP_PORTS = (2021, 1990)
@@ -189,6 +190,10 @@ def test_mqtt_connection(
             "status": "invalid_ip",
             "message": "Enter a valid IPv4 address (e.g. 192.168.1.50).",
         }
+    try:
+        address = printer_address(clean_ip)
+    except PublicAddressError as exc:
+        return {"ok": False, "status": "invalid_ip", "message": str(exc)}
 
     if not clean_sn or not clean_code:
         return {
@@ -269,7 +274,7 @@ def test_mqtt_connection(
     client.on_message = on_message
 
     try:
-        client.connect(clean_ip, MQTT_PORT, keepalive=10)
+        client.connect(address, MQTT_PORT, keepalive=10)
         client.loop_start()
         done_evt.wait(timeout=max(1.5, timeout))
     except OSError:

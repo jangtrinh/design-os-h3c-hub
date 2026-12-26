@@ -229,10 +229,12 @@ export interface StudioVariant {
 }
 
 export interface ReadinessMatch {
+  filament_id: number | null
   color: string
   color_name: string
   need_g: number
   best_slot: number | null
+  print_slot: number | null
   best_slot_avail_g: number | null
   total_color_avail_g: number
   status: 'ready' | 'needs_refill' | 'low_margin' | 'insufficient'
@@ -252,6 +254,8 @@ export interface StudioPlate {
     status: 'ready' | 'needs_refill' | 'low_margin' | 'insufficient' | 'unknown'
     matches: ReadinessMatch[]
   }
+  /** Tray index per filament of the file, -1 when unused. Null when the plate cannot print as loaded. */
+  ams_mapping: number[] | null
   thumb_url: string
 }
 

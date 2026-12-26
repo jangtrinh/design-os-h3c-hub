@@ -1,0 +1,6 @@
+{
+  "visibility": "public",
+  "license": "PolyForm-Shield-1.0.0",
+  "artifact_root": "~/Artifacts/design-os-h3c-hub",
+  "spine_managed": true
+}

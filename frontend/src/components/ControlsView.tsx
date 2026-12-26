@@ -21,12 +21,13 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
   const [partFan, setPartFan] = useState(printer.fans.part_pct || 0)
   const [auxFan, setAuxFan] = useState(printer.fans.aux_pct || 0)
   const [chamberFan, setChamberFan] = useState(printer.fans.chamber_pct || 0)
-  const [dryZone, setDryZone] = useState<number>(1)
   const [dryTemp, setDryTemp] = useState(65)
   const [dryHours, setDryHours] = useState(8)
   const [inspectorJson, setInspectorJson] = useState<string>('')
 
   const effectiveDryRun = readOnly ? true : dryRunMode
+  // The drying command has no zone field: the AMS 3H always heats its two-slot bay.
+  const dryBox = printer.ams.units.find((u) => u.unit_id_int === 32)?.zones.find((z) => z.ui_slots.length === 2)
 
   const runWithInspect = async (action: string, params: Record<string, unknown>) => {
     try {
@@ -203,17 +204,11 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
         <section className="space-y-4 rounded-[var(--radius-radius-lg)] border border-[var(--colors-border)] bg-[var(--colors-bg)] p-5">
           <h2 className="text-sm font-semibold text-[var(--colors-bg-foreground)]">AMS 3H Drying</h2>
 
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-[var(--colors-muted-foreground)]">Zone</div>
-            <SegmentedControl<number>
-              ariaLabel="Drying zone"
-              value={dryZone}
-              onChange={setDryZone}
-              options={[
-                { value: 1, label: 'Zone 1 (S1-5,7,9)' },
-                { value: 0, label: 'Zone 0 (S6,S8)' },
-              ]}
-            />
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="font-medium text-[var(--colors-muted-foreground)]">Heats</span>
+            <span className="tnum text-[var(--colors-bg-foreground)]">
+              {dryBox ? `Dry Box · ${dryBox.ui_slots.map((s) => `S${s}`).join(', ')}` : 'Unknown slots'}
+            </span>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -225,7 +220,6 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
             <button
               type="button"
               onClick={() => {
-                setDryZone(1)
                 setDryTemp(65)
                 setDryHours(8)
               }}
@@ -236,7 +230,6 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
             <button
               type="button"
               onClick={() => {
-                setDryZone(0)
                 setDryTemp(75)
                 setDryHours(18)
               }}
@@ -252,7 +245,7 @@ export function ControlsView({ printer, onAction, onNotify }: ControlsViewProps)
               onClick={() =>
                 runWithInspect('ams_drying', {
                   ams_id: 32,
-                  zone_id: dryZone,
+                  ...(dryBox && { zone_id: dryBox.zone_id }),
                   temp_c: dryTemp,
                   duration_hours: dryHours,
                   mode: 1,

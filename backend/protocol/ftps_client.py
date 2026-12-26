@@ -12,6 +12,7 @@ import ssl
 from typing import Any, Iterator
 
 from backend.config import FTPS_PORT
+from backend.protocol.printer_address import printer_address
 
 _POSIX_LIST_RE = re.compile(
     r"^([d\-lcbps]\S*)\s+\d+\s+\S+\s+\S+\s+(\d+)\s+[A-Za-z]{3}\s+\d{1,2}\s+[\d:]+\s+(.+)$"
@@ -57,7 +58,7 @@ class ImplicitFTPS(ftplib.FTP_TLS):
 def _open_ftps(host: str, access_code: str, timeout: float = 15.0) -> Iterator[ImplicitFTPS]:
     """Open an authenticated ImplicitFTPS session on port 990 and close cleanly."""
     ftp = ImplicitFTPS(timeout=timeout)
-    ftp.connect(host, FTPS_PORT, timeout=timeout)
+    ftp.connect(printer_address(host), FTPS_PORT, timeout=timeout)
     try:
         ftp.login("bblp", access_code)
         ftp.prot_p()
