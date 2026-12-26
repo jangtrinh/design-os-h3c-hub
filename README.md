@@ -202,3 +202,11 @@ uv run --no-sync pytest -q
 # Typecheck & build frontend SPA into frontend/dist
 pnpm --dir frontend run build
 ```
+
+`test_api_studio_bridge_real_repo` needs the optional print-studio repo (`BAMBU_STUDIO_REPO`) and is skipped without it.
+
+---
+
+## License
+
+[PolyForm Shield 1.0.0](LICENSE). The source is available to read, use and change, but not to build a competing product. Alert tables, printer pictures and the font come from other projects and keep their own licenses, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

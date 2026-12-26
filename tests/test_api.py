@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+
+import pytest
 from conftest import HUB_URL
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from backend.config import STUDIO_ROOT
 from backend.protocol.mqtt_manager import MqttManager, PrinterWorker
 from backend.storage import HubStorage
 from backend.studio_bridge import StudioBridge
@@ -58,6 +61,10 @@ def test_api_state_cloud_guard_and_dry_run(tmp_path, h3c_sample_payload):
         assert c200.json()["payloads"][0]["system"]["led_mode"] == "on"
 
 
+@pytest.mark.skipif(
+    not (STUDIO_ROOT / "CATALOG.json").is_file(),
+    reason="needs the optional print-studio repo, see BAMBU_STUDIO_REPO",
+)
 def test_api_studio_bridge_real_repo(tmp_path, h3c_sample_payload):
     with _make_test_client(tmp_path, h3c_sample_payload) as client:
         cat = client.get("/api/studio/catalog")
