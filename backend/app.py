@@ -20,6 +20,7 @@ from backend.config import (
     resolve_slicer_import,
     sanitize_value,
 )
+from backend.local_access import LocalAccessMiddleware
 from backend.protocol.camera_service import CameraService
 from backend.protocol.commands import SUPPORTED_ACTIONS, SafetyInterlockError, check_send_allowed
 from backend.protocol.discovery import discover_printers, test_mqtt_connection
@@ -117,6 +118,7 @@ def create_app(
             manager.stop_all()
 
     app = FastAPI(title="Bambu Hub", version="1.0.0", lifespan=lifespan)
+    app.add_middleware(LocalAccessMiddleware)
 
     def _require_printer_record(printer_id: str, include_secrets: bool = False) -> dict[str, Any]:
         rec = store.get_printer(printer_id, include_secrets=include_secrets)
@@ -534,10 +536,14 @@ def create_app(
         def serve_spa(full_path: str) -> FileResponse:
             if full_path.startswith("api/") or full_path == "ws":
                 raise HTTPException(status_code=404, detail="Not found")
-            candidate = FRONTEND_DIST_DIR / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(FRONTEND_DIST_DIR / "index.html")
+            root = FRONTEND_DIST_DIR.resolve()
+            try:
+                candidate = (root / full_path).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    return FileResponse(candidate)
+            except (OSError, ValueError) as exc:  # e.g. a NUL byte or a name that is too long
+                raise HTTPException(status_code=404, detail="Not found") from exc
+            return FileResponse(root / "index.html")
 
     return app
 

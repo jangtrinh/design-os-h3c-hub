@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from conftest import HUB_URL
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -54,7 +55,7 @@ def test_fresh_db_startup_auto_seed_flag(tmp_path: Path, monkeypatch) -> None:
         studio_bridge=StudioBridge(studio_root=tmp_path / "no-studio"),
         enable_mqtt_startup=True,
     )
-    with TestClient(empty_app) as client:
+    with TestClient(empty_app, base_url=HUB_URL) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["printers_count"] == 0
@@ -71,7 +72,7 @@ def test_fresh_db_startup_auto_seed_flag(tmp_path: Path, monkeypatch) -> None:
         studio_bridge=StudioBridge(studio_root=tmp_path / "no-studio"),
         enable_mqtt_startup=True,
     )
-    with TestClient(seeded_app) as client:
+    with TestClient(seeded_app, base_url=HUB_URL) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["printers_count"] == 1
@@ -98,7 +99,7 @@ def test_onboarding_discover_masks_secrets(tmp_path: Path, monkeypatch) -> None:
         studio_bridge=StudioBridge(studio_root=tmp_path / "no-studio"),
         enable_mqtt_startup=False,
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url=HUB_URL) as client:
         resp = client.get("/api/onboarding/discover")
         assert resp.status_code == 200
         body = resp.text
@@ -136,7 +137,7 @@ def test_onboarding_test_connection_validation_and_mqtt_cases(
         enable_mqtt_startup=False,
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=HUB_URL) as client:
         # 1. Invalid IP
         bad_ip = client.post(
             "/api/onboarding/test-connection",
@@ -279,7 +280,7 @@ def test_add_printer_with_import_id_and_auto_slug(tmp_path: Path, monkeypatch) -
         enable_mqtt_startup=False,
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=HUB_URL) as client:
         resp = client.post(
             "/api/printers",
             json={
@@ -326,7 +327,7 @@ def test_studio_endpoints_graceful_when_studio_root_missing(tmp_path: Path) -> N
         enable_mqtt_startup=False,
     )
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=HUB_URL) as client:
         cat = client.get("/api/studio/catalog")
         assert cat.status_code == 200
         cat_data = cat.json()

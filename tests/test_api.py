@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from conftest import HUB_URL
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -30,7 +31,7 @@ def _make_test_client(tmp_path: Path, h3c_sample_payload: dict) -> TestClient:
     worker.raw_print = dict(h3c_sample_payload)
     mgr.workers["h3c-main"] = worker
     app = create_app(storage=store, mqtt_manager=mgr, studio_bridge=StudioBridge(), enable_mqtt_startup=False)
-    return TestClient(app)
+    return TestClient(app, base_url=HUB_URL)
 
 
 def test_api_state_cloud_guard_and_dry_run(tmp_path, h3c_sample_payload):

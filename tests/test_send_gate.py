@@ -120,6 +120,7 @@ def direct_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from conftest import FakePrinterLink
 
     monkeypatch.setattr(storage_mod, "DB_PATH", tmp_path / "cli.db")
+    monkeypatch.setattr(cli_client, "PARTIAL_REPORT_GRACE_S", 0.1)
     links: list[FakePrinterLink] = []
 
     def _run(answers: list[dict[str, Any]], *args: str, delivers: bool = True):

@@ -438,6 +438,7 @@ def test_ftps_list_download_delete(tmp_path, monkeypatch):
 
 def test_api_actions_and_ftps_file_routes(tmp_path, monkeypatch, h3c_sample_payload):
     import ftplib
+    from conftest import HUB_URL
     from fastapi.testclient import TestClient
     from backend import app as app_mod
     from backend.protocol.commands import SUPPORTED_ACTIONS
@@ -485,7 +486,7 @@ def test_api_actions_and_ftps_file_routes(tmp_path, monkeypatch, h3c_sample_payl
     monkeypatch.setattr(app_mod, "list_files_ftps", fake_list)
     monkeypatch.setattr(app_mod, "delete_file_ftps", fake_delete)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url=HUB_URL) as client:
         actions_resp = client.get("/api/printers/h3c-main/actions")
         assert actions_resp.status_code == 200
         assert actions_resp.json() == {"actions": list(SUPPORTED_ACTIONS)}
