@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from pathlib import Path
 import socket
 import ssl
@@ -60,6 +61,17 @@ def capture_tcp6000_jpeg_frame(host: str, access_code: str, timeout: float = 4.0
     return None
 
 
+def _rtsp_input(ip: str, code: str) -> tuple[list[str], bytes]:
+    """Return ffmpeg's input arguments and the stdin that goes with them.
+
+    Every local user can list process arguments, so the address with the access code travels on stdin.
+    """
+    host = quote(printer_address(ip), safe=":%")
+    url = f"rtsps://bblp:{quote(code, safe='')}@{host}:{RTSPS_PORT}/streaming/live/1"
+    args = ["-protocol_whitelist", "pipe,rtsps,rtsp,rtp,tls,tcp,crypto", "-f", "concat", "-safe", "0", "-i", "pipe:0"]
+    return args, f"ffconcat version 1.0\nfile '{url}'\noption rtsp_transport tcp\n".encode()
+
+
 class CameraService:
     """Resolves camera availability, live MJPEG/RTSP streams, and timelapse-frame previews."""
 
@@ -105,12 +117,9 @@ class CameraService:
         cam = snapshot.get("camera") or {}
 
         if source in ("auto", "rtsp") and cam.get("rtsp_enabled") and _port_open(ip, RTSPS_PORT):
-            rtsp_url = f"rtsps://bblp:{quote(code, safe='')}@{printer_address(ip)}:{RTSPS_PORT}/streaming/live/1"
-            cmd = [
-                "ffmpeg", "-y", "-rtsp_transport", "tcp", "-i", rtsp_url,
-                "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
-            ]
-            proc = subprocess.run(cmd, capture_output=True, timeout=10, check=False)
+            source_args, source_list = _rtsp_input(ip, code)
+            cmd = ["ffmpeg", "-y", *source_args, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"]
+            proc = subprocess.run(cmd, input=source_list, capture_output=True, timeout=10, check=False)
             if proc.returncode == 0 and proc.stdout.startswith(b"\xff\xd8"):
                 return proc.stdout, "rtsp"
 
@@ -145,16 +154,19 @@ class CameraService:
 
     async def stream_rtsp_mjpeg(self, printer_record: dict[str, Any]) -> AsyncIterator[bytes]:
         _, code = resolve_printer_credentials(printer_record)
-        ip = printer_address(printer_record["ip"])
-        rtsp_url = f"rtsps://bblp:{quote(code, safe='')}@{ip}:{RTSPS_PORT}/streaming/live/1"
+        source_args, source_list = _rtsp_input(printer_record["ip"], code)
         proc = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-rtsp_transport", "tcp", "-i", rtsp_url,
-            "-f", "mpjpeg", "-q:v", "5", "-r", "8", "pipe:1",
+            "ffmpeg", *source_args, "-f", "mpjpeg", "-q:v", "5", "-r", "8", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        assert proc.stdout is not None
+        assert proc.stdin is not None and proc.stdout is not None
         try:
+            with suppress(OSError):  # ffmpeg may have exited already; the read below then ends the stream
+                proc.stdin.write(source_list)
+                await proc.stdin.drain()
+            proc.stdin.close()
             while True:
                 chunk = await proc.stdout.read(8192)
                 if not chunk:

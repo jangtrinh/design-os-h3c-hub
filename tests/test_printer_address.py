@@ -29,13 +29,13 @@ def dialed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         raise OSError("no network in tests")
 
     async def no_process(*args, **_kwargs):
-        seen.append(str(args))
+        seen.append(args[0])
         raise OSError("no processes in tests")
 
     monkeypatch.delenv("BAMBU_HUB_ALLOW_PUBLIC_IP", raising=False)
     monkeypatch.setattr(socket, "create_connection", no_socket)
     monkeypatch.setattr(camera_service, "_port_open", lambda *_a, **_k: True)
-    monkeypatch.setattr(camera_service.subprocess, "run", lambda *a, **_k: no_socket((str(a), 0)))
+    monkeypatch.setattr(camera_service.subprocess, "run", lambda cmd, **_k: no_socket(cmd))
     monkeypatch.setattr(camera_service.asyncio, "create_subprocess_exec", no_process)
     return seen
 
@@ -109,7 +109,7 @@ def test_no_connection_leaves_the_local_network(monkeypatch, dialed, name):
     monkeypatch.setenv("BAMBU_HUB_ALLOW_PUBLIC_IP", "1")
     with pytest.raises((OSError, cli_client.CliTransportError)):
         CONNECTIONS[name]()
-    assert len(dialed) == 1 and PUBLIC in dialed[0]
+    assert dialed in ([PUBLIC], ["ffmpeg"])
 
 
 def test_the_connection_check_explains_the_refusal(dialed):
