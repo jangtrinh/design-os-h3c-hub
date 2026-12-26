@@ -1,0 +1,154 @@
+"""The PLA drying interlock, driven the way the web UI, the CLI and a real printer link reach it."""
+from __future__ import annotations
+
+import pytest
+
+DRYER_SLOT = 5  # tray id 5 = UI slot 6, in the two-slot zone that the AMS 3H heats
+STORAGE_SLOT = 3  # tray id 3 = UI slot 4, in the seven-slot zone
+
+
+def _put_pla(report, tray_id, **fields):
+    tray = report["ams"]["ams"][0]["tray"][tray_id]
+    tray.update({"tray_type": "PLA", "tray_sub_brands": "PLA Basic", "tray_info_idx": "GFA00", **fields})
+    return report
+
+
+def _dry(hub, **params):
+    return hub.command("ams_drying", {"ams_id": 32, "temp_c": 65, "duration_hours": 8, "mode": 1, **params})
+
+
+def _assert_blocked(hub, response, status=422):
+    assert hub.link.commands == []
+    assert response.status_code == status, response.text
+
+
+def test_petg_everywhere_still_dries(make_hub, full_report):
+    hub = make_hub(full_report)
+    assert _dry(hub, zone_id=1).status_code == 200
+    assert hub.link.commands[0]["print"]["temp"] == 65
+
+
+@pytest.mark.parametrize("zone_id", [0, 1, 7, None])
+def test_pla_in_the_heated_zone_blocks_whatever_zone_was_asked_for(make_hub, full_report, zone_id):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT))
+    params = {} if zone_id is None else {"zone_id": zone_id}
+    response = _dry(hub, **params)
+    _assert_blocked(hub, response)
+    assert "Slot 6" in response.json()["detail"]["message"]
+
+
+def test_pla_outside_the_heated_zone_does_not_block_that_zone(make_hub, full_report):
+    hub = make_hub(_put_pla(full_report, STORAGE_SLOT))
+    assert _dry(hub, zone_id=0).status_code == 200
+
+
+def test_partial_ams_report_does_not_hide_the_spools(make_hub, full_report):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT))
+    hub.link.report({"command": "push_status", "msg": 1, "ams": {"ams": [{"id": "32", "temp": "41.0"}]}})
+    hub.link.report({
+        "command": "push_status",
+        "msg": 1,
+        "ams": {"ams": [{"id": "32", "tray": [{"id": "0", "remain": 40}], "zone_info": [{"zone_id": 0, "temp": 41}]}]},
+    })
+    unit = hub.api.get("/api/printers/lab/state").json()["printer"]["ams"]["units"][0]
+    assert len(unit["trays"]) == 9 and len(unit["zones"]) == 2
+    assert unit["trays"][0]["remain_pct"] == 40 and unit["trays"][0]["filament_type"] == "PETG"
+    _assert_blocked(hub, _dry(hub, zone_id=0))
+
+
+def test_emptied_slot_stops_blocking(make_hub, full_report):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT))
+    hub.link.report({"command": "push_status", "msg": 1, "ams": {"ams": [{"id": "32", "tray": [{"id": "5", "state": 8}]}]}})
+    assert _dry(hub, zone_id=0).status_code == 200
+
+
+def test_cleared_alerts_and_removed_units_do_not_linger(make_hub, full_report):
+    full_report["hms"] = [{"attr": 0x07000100, "code": 0x00020001}]
+    hub = make_hub(full_report)
+    assert len(hub.api.get("/api/printers/lab/state").json()["printer"]["hms"]) == 1
+    hub.link.report({"command": "push_status", "msg": 1, "hms": []})
+    assert hub.api.get("/api/printers/lab/state").json()["printer"]["hms"] == []
+    hub.link.report({**full_report, "ams": {"ams": []}})
+    assert hub.api.get("/api/printers/lab/state").json()["printer"]["ams"]["units"] == []
+
+
+def test_wide_spool_reported_as_virtual_slot_counts(make_hub, full_report):
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT), "tray_type": "PLA", "tray_color": "FFFFFFFF", "state": 257}]
+    trays = full_report["ams"]["ams"][0]["tray"]
+    trays[DRYER_SLOT] = {"id": str(DRYER_SLOT), "state": 8}
+    hub = make_hub(full_report)
+    response = _dry(hub, zone_id=0)
+    _assert_blocked(hub, response)
+    assert "Slot 6" in response.json()["detail"]["message"]
+
+
+def test_material_typed_by_hand_counts_when_the_spool_has_no_tag(make_hub, full_report):
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT] = {
+        "id": str(DRYER_SLOT), "tray_type": "", "tray_color": "FFFFFFFF", "tag_uid": "0" * 16,
+    }
+    hub = make_hub(full_report)
+    hub.store.set_manual_spool("lab", "32", DRYER_SLOT + 1, remain_g=500, material="PLA Matte")
+    response = _dry(hub, zone_id=0)
+    _assert_blocked(hub, response)
+    assert "PLA Matte" in response.json()["detail"]["message"]
+
+
+def test_spool_of_unknown_material_blocks_until_overridden(make_hub, full_report):
+    full_report["ams"]["ams"][0]["tray"][DRYER_SLOT] = {"id": str(DRYER_SLOT), "state": 9}
+    hub = make_hub(full_report)
+    response = _dry(hub, zone_id=0)
+    _assert_blocked(hub, response)
+    assert "unknown filament" in response.json()["detail"]["message"]
+    assert _dry(hub, zone_id=0, force_override=True).status_code == 200
+
+
+def test_unit_the_printer_never_reported_blocks(make_hub, full_report):
+    hub = make_hub(full_report)
+    _assert_blocked(hub, _dry(hub, ams_id=0))
+
+
+@pytest.mark.parametrize("value", ["false", "0", 0, None])
+def test_override_needs_a_real_true(make_hub, full_report, value):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT))
+    _assert_blocked(hub, _dry(hub, force_override=value))
+
+
+def test_override_true_still_works(make_hub, full_report):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT))
+    assert _dry(hub, force_override=True).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"temp_c": 50, "cooling_temp_c": 300},
+        {"temp_c": 50, "cooling_temp_c": 60},
+        {"mode": 2},
+        {"force_override": "maybe"},
+    ],
+)
+def test_out_of_range_drying_requests_are_rejected(make_hub, full_report, params):
+    hub = make_hub(full_report)
+    _assert_blocked(hub, _dry(hub, **params), status=400)
+
+
+def test_ams_2_pro_is_capped_at_its_own_limit(make_hub, full_report):
+    unit = full_report["ams"]["ams"][0]
+    unit.update({"id": "0", "info": "1003"})
+    unit.pop("zone_info")
+    unit["tray"] = unit["tray"][:4]
+    hub = make_hub(full_report)
+    _assert_blocked(hub, _dry(hub, ams_id=0, temp_c=70), status=400)
+    assert _dry(hub, ams_id=0, temp_c=65).status_code == 200
+
+
+def test_cold_extrusion_blocks_when_the_temperature_is_unknown(make_hub, full_report):
+    full_report["device"].pop("extruder")
+    hub = make_hub(full_report)
+    _assert_blocked(hub, hub.command("extrude_retract", {"distance_mm": 10}))
+
+
+def test_text_false_turns_things_off(make_hub, full_report):
+    hub = make_hub(full_report)
+    assert hub.command("chamber_light", {"on": "false"}).status_code == 200
+    assert hub.link.commands[0]["system"]["led_mode"] == "off"

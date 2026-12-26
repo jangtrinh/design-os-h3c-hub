@@ -10,7 +10,10 @@ class SafetyInterlockError(ValueError):
     """Raised when a physical hardware safety rule blocks a command."""
 
 
-PLA_TYPES = {"PLA", "PLA-CF", "PLA SILK", "PLA SILK+", "PLA MATTE", "PLA BASIC", "PLA+"}
+PLA_SOFTENING_C = 55
+PLA_GENERIC_IDS = frozenset({"GFL00", "GFL01", "GFL03", "GFL04", "GFL05", "GFL95", "GFL96", "GFL98", "GFL99"})
+# A 2.85 mm spool on the AMS 3H rack is reported as virtual slot 255 - slot; 254 and 255 are the external spool.
+WIDE_SPOOL_IDS = range(247, 254)
 DUAL_LIGHT_MODELS = frozenset({"H2D", "H2DPRO", "H2C", "H2S", "X2D"})
 XCAM_MODULES = frozenset({
     "spaghetti_detector",
@@ -30,12 +33,65 @@ BUZZER_MODES: dict[str, int] = {
 }
 
 
-def _is_pla_tray(tray: dict[str, Any]) -> bool:
-    if not tray.get("loaded"):
+def _flag(params: dict[str, Any], name: str, default: bool) -> bool:
+    """Read a boolean strictly: bool("false") is True, which would switch a safety override on."""
+    value = params.get(name)
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"true", "1", "on", "yes"}:
+        return True
+    if text in {"false", "0", "off", "no"}:
         return False
+    raise ValueError(f"{name} must be true or false, got {value!r}")
+
+
+def _spool_present(tray: dict[str, Any]) -> bool:
+    if tray.get("loaded"):
+        return True
+    state = tray.get("state")
+    if state is None:
+        return bool(tray.get("manual_material"))
+    # Up to 3 the value is the old enum (3 = loaded); above that it is a bit field whose bit 0 is "spool in slot".
+    return state == 3 or (state > 3 and state & 1 == 1)
+
+
+def _drying_hazard(tray: dict[str, Any]) -> str | None:
+    """Name the spool that must not be heated to PLA's softening point, or None if the slot is safe."""
+    if not _spool_present(tray):
+        return None
     ftype = str(tray.get("filament_type") or "").upper()
-    sbrand = str(tray.get("sub_brand") or "").upper()
-    return ftype.startswith("PLA") or "PLA" in sbrand or ftype in PLA_TYPES
+    sub_brand = str(tray.get("sub_brand") or "")
+    filament_id = str(tray.get("tray_info_idx") or "").upper()
+    typed_in = "" if tray.get("rfid_present") else str(tray.get("manual_material") or "")
+    if ftype.startswith("PLA") or "PLA" in sub_brand.upper():
+        return sub_brand or ftype
+    if "PLA" in typed_in.upper():
+        return typed_in
+    if not ftype and (filament_id.startswith("GFA") or filament_id in PLA_GENERIC_IDS):
+        return f"PLA {filament_id}"
+    if not (ftype or sub_brand or filament_id or typed_in):
+        return "unknown filament"
+    return None
+
+
+def _heated_slots(unit: dict[str, Any], zone_id: int | None) -> set[int] | None:
+    """UI slots that get hot, or None for the whole unit.
+
+    The drying command has no zone field. The AMS 3H always heats its two-slot bay, so that bay is
+    checked even when the caller names another zone.
+    """
+    zones = unit.get("zones") or []
+    dryer = {s for z in zones if len(z.get("ui_slots") or []) == 2 for s in z["ui_slots"]}
+    asked = {s for z in zones if z.get("zone_id") == zone_id for s in z.get("ui_slots") or []}
+    if zone_id is None or not dryer or not asked:
+        return None
+    return dryer | asked
+
+
+def _find_ams_unit(snapshot: dict[str, Any], ams_id: int) -> dict[str, Any] | None:
+    units = (snapshot.get("ams") or {}).get("units") or []
+    return next((u for u in units if int(u.get("unit_id_int", -1)) == ams_id), None)
 
 
 def validate_drying_safety(
@@ -45,38 +101,36 @@ def validate_drying_safety(
     zone_id: int | None = None,
     force_override: bool = False,
 ) -> None:
-    """Enforce PLA softening guard: >= 55 C drying blocked if PLA spool shares zone."""
-    if temp_c < 55 or force_override:
+    """Block drying at PLA's softening point unless every heated slot is known to be free of PLA."""
+    if temp_c < PLA_SOFTENING_C or force_override:
         return
 
-    units = (snapshot.get("ams") or {}).get("units") or []
-    target_unit = next((u for u in units if int(u.get("unit_id_int", -1)) == ams_id), None)
-    if not target_unit:
-        return
-
-    trays = target_unit.get("trays") or []
-    zones = target_unit.get("zones") or []
-
-    slots_to_check: set[int] | None = None
-    if zone_id is not None and zones:
-        zone = next((z for z in zones if z.get("zone_id") == zone_id), None)
-        if zone:
-            slots_to_check = set(zone.get("ui_slots") or [])
-
-    conflicts: list[str] = []
-    for t in trays:
-        ui_slot = t.get("ui_slot")
-        if slots_to_check is not None and ui_slot not in slots_to_check:
-            continue
-        if _is_pla_tray(t):
-            label = t.get("sub_brand") or t.get("filament_type") or "PLA"
-            conflicts.append(f"Slot {ui_slot} ({label})")
-
-    if conflicts:
-        joined = ", ".join(conflicts)
+    unit = _find_ams_unit(snapshot, ams_id)
+    if unit is None or not unit.get("trays"):
         raise SafetyInterlockError(
-            f"Safety interlock: cannot dry at {temp_c} °C because PLA spools are present in the same bay ({joined}). "
-            "PLA softens at 55-60 °C. Remove PLA spools or pass force_override=True."
+            f"Safety interlock: cannot dry at {temp_c} °C because the printer has not reported what is loaded in "
+            f"AMS {ams_id}. Refresh the printer and check ams_id, dry below {PLA_SOFTENING_C} °C, "
+            "or pass force_override=True."
+        )
+
+    spools = [(t.get("ui_slot"), t) for t in unit["trays"]]
+    if unit.get("zones"):
+        spools += [
+            (256 - t["slot_id"], t)
+            for t in (snapshot.get("ams") or {}).get("virtual_slots") or []
+            if t.get("slot_id") in WIDE_SPOOL_IDS
+        ]
+    heated = _heated_slots(unit, zone_id)
+    conflicts = [
+        f"Slot {ui_slot} ({hazard})"
+        for ui_slot, tray in spools
+        if (heated is None or ui_slot in heated) and (hazard := _drying_hazard(tray))
+    ]
+    if conflicts:
+        raise SafetyInterlockError(
+            f"Safety interlock: cannot dry at {temp_c} °C because PLA or unidentified spools are in the heated bay "
+            f"({', '.join(conflicts)}). PLA softens at 55-60 °C. Remove them, set the filament type of an "
+            "unidentified spool, or pass force_override=True."
         )
 
 
@@ -105,15 +159,15 @@ def _global_tray_id(ams_id: int, slot_id: int) -> int:
 
 
 def _build_chamber_light(params: dict[str, Any], _snap: dict[str, Any], model: str) -> list[dict[str, Any]]:
-    on = bool(params.get("on", True))
+    on = _flag(params, "on", True)
     payloads = [_led_payload("chamber_light", on, pulse_ms=500)]
-    if params.get("dual", False) or (model in DUAL_LIGHT_MODELS and params.get("include_light2", False)):
+    if _flag(params, "dual", False) or (model in DUAL_LIGHT_MODELS and _flag(params, "include_light2", False)):
         payloads.append(_led_payload("chamber_light2", on, pulse_ms=500))
     return payloads
 
 
 def _build_heatbed_light(params: dict[str, Any], _snap: dict[str, Any], _model: str) -> list[dict[str, Any]]:
-    return [_led_payload("heatbed_light", bool(params.get("on", True)), pulse_ms=0)]
+    return [_led_payload("heatbed_light", _flag(params, "on", True), pulse_ms=0)]
 
 
 def _build_speed_profile(params: dict[str, Any], _snap: dict[str, Any], _model: str) -> list[dict[str, Any]]:
@@ -199,36 +253,41 @@ def _build_skip_objects(params: dict[str, Any], _snap: dict[str, Any], _model: s
 
 def _build_ams_drying(params: dict[str, Any], snap: dict[str, Any], model: str) -> list[dict[str, Any]]:
     ams_id = int(params.get("ams_id", 32 if model == "H3C" else 0))
-    temp_c = int(params.get("temp_c", 65))
-    duration_h = int(params.get("duration_hours", 8))
     mode = int(params.get("mode", 1))
-    cooling_temp = 0
-    zone_id = params.get("zone_id")
+    if mode not in (0, 1):
+        raise ValueError("mode must be 1 (start drying) or 0 (stop drying)")
+    temp_c = duration_h = cooling_temp = 0
     if mode == 1:
-        if not 35 <= temp_c <= 85:
-            raise ValueError("Drying temperature must be 35..85 C")
+        temp_c = int(params["temp_c"])
+        duration_h = int(params.get("duration_hours", 8))
+        max_temp = (_find_ams_unit(snap, ams_id) or {}).get("max_drying_temp_c") or 85
+        if not 35 <= temp_c <= max_temp:
+            raise ValueError(f"Drying temperature must be 35..{max_temp} C")
         if not 1 <= duration_h <= 72:
             raise ValueError("Drying duration must be 1..72 hours")
         raw_cooling = params.get("cooling_temp_c")
         cooling_temp = max(45, int(45 if raw_cooling is None else raw_cooling))
+        if cooling_temp > max(45, temp_c):
+            raise ValueError("cooling_temp_c cannot be higher than temp_c")
+        zone_id = params.get("zone_id")
         validate_drying_safety(
             snap,
             ams_id=ams_id,
             temp_c=temp_c,
             zone_id=int(zone_id) if zone_id is not None else None,
-            force_override=bool(params.get("force_override", False)),
+            force_override=_flag(params, "force_override", False),
         )
     return [{
         "print": {
             "sequence_id": "0",
             "command": "ams_filament_drying",
             "ams_id": ams_id,
-            "temp": temp_c if mode == 1 else 0,
+            "temp": temp_c,
             "cooling_temp": cooling_temp,
-            "duration": duration_h if mode == 1 else 0,
+            "duration": duration_h,
             "humidity": 0,
             "mode": mode,
-            "rotate_tray": bool(params.get("rotate_tray", False)),
+            "rotate_tray": _flag(params, "rotate_tray", False),
             "filament": str(params.get("filament") or ""),
             "close_power_conflict": False,
         }
@@ -278,9 +337,9 @@ def _build_set_ams_filament(params: dict[str, Any], _snap: dict[str, Any], model
 def _build_project_file(params: dict[str, Any], _snap: dict[str, Any], model: str) -> list[dict[str, Any]]:
     remote_path = str(params["remote_path"]).lstrip("/")
     plate = int(params.get("plate", 1))
-    bed_leveling = bool(params.get("bed_leveling", True))
-    flow_cali = bool(params.get("flow_cali", True))
-    use_ams = bool(params.get("use_ams", True))
+    bed_leveling = _flag(params, "bed_leveling", True)
+    flow_cali = _flag(params, "flow_cali", True)
+    use_ams = _flag(params, "use_ams", True)
     ams_mapping = [int(x) for x in (params.get("ams_mapping") or [0])]
     url = (
         f"file:///sdcard/{remote_path}"
@@ -294,13 +353,13 @@ def _build_project_file(params: dict[str, Any], _snap: dict[str, Any], model: st
             "param": f"Metadata/plate_{plate}.gcode",
             "url": url,
             "bed_type": "auto",
-            "timelapse": bool(params.get("timelapse", True)),
+            "timelapse": _flag(params, "timelapse", True),
             "bed_leveling": bed_leveling,
             "auto_bed_leveling": 1 if bed_leveling else 0,
             "flow_cali": flow_cali,
             "extrude_cali_flag": 1 if flow_cali else 0,
-            "vibration_cali": bool(params.get("vibration_cali", False)),
-            "layer_inspect": bool(params.get("layer_inspect", False)),
+            "vibration_cali": _flag(params, "vibration_cali", False),
+            "layer_inspect": _flag(params, "layer_inspect", False),
             "use_ams": use_ams,
             "ams_mapping": copy.deepcopy(ams_mapping),
             "subtask_name": str(params.get("subtask_name") or remote_path.rsplit("/", 1)[-1]),
@@ -328,18 +387,20 @@ def _build_extrude_retract(params: dict[str, Any], snap: dict[str, Any], _model:
     dist = 10 if raw_dist is None else int(raw_dist)
     if not 1 <= dist <= 50:
         raise ValueError("distance_mm must be between 1 and 50")
-    force = bool(params.get("force", False))
+    force = _flag(params, "force", False)
     nozzle_c = (snap.get("thermals") or {}).get("nozzle_c")
-    if isinstance(nozzle_c, (int, float)) and not isinstance(nozzle_c, bool) and nozzle_c < 170 and not force:
+    if not force and (nozzle_c is None or nozzle_c < 170):
+        reading = "unknown" if nozzle_c is None else f"{nozzle_c} C"
         raise SafetyInterlockError(
-            f"Safety interlock: nozzle temperature ({nozzle_c} C) is below 170 C; heat nozzle or pass force=True."
+            f"Safety interlock: nozzle temperature ({reading}) is not confirmed at 170 C or more; "
+            "heat nozzle or pass force=True."
         )
     signed = dist if direction == "extrude" else -dist
     return _gcode_payload(f"M83 \nG0 E{signed}.0 F900\n")
 
 
 def _build_load_filament(params: dict[str, Any], _snap: dict[str, Any], _model: str) -> list[dict[str, Any]]:
-    external = bool(params.get("external", False))
+    external = _flag(params, "external", False)
     raw_ams = params.get("ams_id")
     ams_id = (255 if external else 0) if raw_ams is None else int(raw_ams)
     raw_slot = params.get("slot_id")
@@ -392,16 +453,13 @@ def _build_read_rfid(params: dict[str, Any], _snap: dict[str, Any], model: str) 
     slot_id = 0 if raw_slot is None else int(raw_slot)
     if ams_id < 0 or slot_id < 0:
         raise ValueError("ams_id and slot_id must be >= 0")
-    use_gcode = params.get("use_gcode")
-    if use_gcode is None:
-        use_gcode = model in {"H3C", "P3C"}
-    if bool(use_gcode):
+    if _flag(params, "use_gcode", model in {"H3C", "P3C"}):
         return _gcode_payload(f"M620 R{_global_tray_id(ams_id, slot_id)}\n")
     return [{"print": {"sequence_id": "0", "command": "ams_get_rfid", "ams_id": ams_id, "slot_id": slot_id}}]
 
 
 def _build_prompt_sound(params: dict[str, Any], _snap: dict[str, Any], _model: str) -> list[dict[str, Any]]:
-    return [{"print": {"sequence_id": "0", "command": "print_option", "sound_enable": bool(params.get("enable", True))}}]
+    return [{"print": {"sequence_id": "0", "command": "print_option", "sound_enable": _flag(params, "enable", True)}}]
 
 
 def _build_buzzer(params: dict[str, Any], _snap: dict[str, Any], _model: str) -> list[dict[str, Any]]:
@@ -445,8 +503,8 @@ def _build_xcam_control(params: dict[str, Any], _snap: dict[str, Any], _model: s
     module_name = str(params.get("module_name") or "").strip()
     if module_name not in XCAM_MODULES:
         raise ValueError(f"Unknown xcam module_name: {module_name}")
-    control = bool(params.get("control", True))
-    print_halt = bool(params.get("print_halt", True))
+    control = _flag(params, "control", True)
+    print_halt = _flag(params, "print_halt", True)
     sens = str(params.get("halt_print_sensitivity", "medium")).strip().lower()
     if sens not in {"low", "medium", "high"}:
         raise ValueError("halt_print_sensitivity must be 'low', 'medium', or 'high'")
@@ -472,9 +530,9 @@ def _build_ams_user_setting(params: dict[str, Any], _snap: dict[str, Any], _mode
             "sequence_id": "0",
             "command": "ams_user_setting",
             "ams_id": ams_id,
-            "startup_read_option": bool(params.get("startup_read_option", True)),
-            "tray_read_option": bool(params.get("tray_read_option", True)),
-            "calibrate_remain_flag": bool(params.get("calibrate_remain_flag", False)),
+            "startup_read_option": _flag(params, "startup_read_option", True),
+            "tray_read_option": _flag(params, "tray_read_option", True),
+            "calibrate_remain_flag": _flag(params, "calibrate_remain_flag", False),
         }
     }]
 
@@ -526,4 +584,9 @@ def build_command_payloads(
     handler = _ACTION_HANDLERS.get(action)
     if handler is None:
         raise ValueError(f"Unsupported command action: {action}")
-    return handler(params, snap, model)
+    try:
+        return handler(params, snap, model)
+    except KeyError as exc:
+        raise ValueError(f"{action}: missing parameter {exc}") from exc
+    except (TypeError, OverflowError) as exc:
+        raise ValueError(f"{action}: invalid parameter value ({exc})") from exc

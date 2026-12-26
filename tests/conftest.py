@@ -1,6 +1,10 @@
-import pytest
+import json
 from pathlib import Path
+import time
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 
 @pytest.fixture
@@ -89,3 +93,135 @@ def h3c_sample_payload() -> dict[str, Any]:
         "hms": [],
         "print_error": 0,
     }
+
+
+HUB_URL = "http://127.0.0.1:4109"
+LAN_DEV_FUN = "3EC18FFF9CFF"
+
+
+class _Published:
+    def __init__(self, delivered: bool) -> None:
+        self._delivered = delivered
+
+    def wait_for_publish(self, timeout: float | None = None) -> None:
+        return None
+
+    def is_published(self) -> bool:
+        return self._delivered
+
+
+class FakePrinterLink:
+    """In-memory stand-in for paho's client: records what the hub sends, replays what a printer reports."""
+
+    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+        self.on_connect = self.on_disconnect = self.on_message = None
+        self.requests: list[dict[str, Any]] = []
+        self.delivers = True
+        self._up = False
+
+    def tls_set_context(self, _ctx: Any) -> None: ...
+
+    def username_pw_set(self, _user: str, _password: str) -> None: ...
+
+    def connect(self, _host: str, _port: int, keepalive: int = 0) -> None: ...
+
+    def subscribe(self, _topic: str, qos: int = 0) -> None: ...
+
+    def loop_start(self) -> None:
+        self._up = True
+        self.on_connect(self, None, None, 0, None)
+
+    def loop_stop(self) -> None: ...
+
+    def disconnect(self) -> None:
+        self._up = False
+
+    def is_connected(self) -> bool:
+        return self._up
+
+    def publish(self, _topic: str, payload: str, qos: int = 0) -> _Published:
+        self.requests.append(json.loads(payload))
+        return _Published(self.delivers)
+
+    @property
+    def commands(self) -> list[dict[str, Any]]:
+        return [r for r in self.requests if "pushing" not in r]
+
+    def report(self, print_payload: dict[str, Any]) -> None:
+        body = json.dumps({"print": print_payload}).encode()
+        self.on_message(self, None, SimpleNamespace(payload=body))
+
+    def drop(self) -> None:
+        self._up = False
+        self.on_disconnect(self, None, None, 0, None)
+
+
+class LiveHub:
+    """A hub app whose single printer worker runs its real loop against a FakePrinterLink."""
+
+    def __init__(self, api: Any, links: list[FakePrinterLink], store: Any) -> None:
+        self.api = api
+        self.links = links
+        self.store = store
+
+    @property
+    def link(self) -> FakePrinterLink:
+        return self.links[-1]
+
+    def command(self, action: str, params: dict[str, Any] | None = None, **body: Any) -> Any:
+        return self.api.post(
+            "/api/printers/lab/command", json={"action": action, "params": params or {}, **body}
+        )
+
+
+@pytest.fixture
+def full_report(h3c_sample_payload) -> dict[str, Any]:
+    """Complete status frame from an H3C in LAN-Only + Developer Mode, idle, PETG in every slot."""
+    return {"command": "push_status", "msg": 0, **h3c_sample_payload, "fun": LAN_DEV_FUN}
+
+
+@pytest.fixture
+def make_hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from fastapi.testclient import TestClient
+
+    from backend.app import create_app
+    from backend.protocol import mqtt_manager
+    from backend.storage import HubStorage
+    from backend.studio_bridge import StudioBridge
+
+    links: list[FakePrinterLink] = []
+
+    def new_link(*args: Any, **kwargs: Any) -> FakePrinterLink:
+        link = FakePrinterLink(*args, **kwargs)
+        links.append(link)
+        return link
+
+    monkeypatch.setattr(mqtt_manager.mqtt, "Client", new_link)
+    opened: list[Any] = []
+
+    def _make(first_report: dict[str, Any] | None, studio_root: Path | None = None) -> LiveHub:
+        store = HubStorage(db_path=tmp_path / "hub.db")
+        store.upsert_printer({
+            "id": "lab",
+            "name": "Lab H3C",
+            "model": "H3C",
+            "ip": "192.0.2.50",
+            "serial": "32X0TEST000001",
+            "cred_source": "custom",
+            "access_code": "TESTCODE1",
+        })
+        manager = mqtt_manager.MqttManager(store)
+        app = create_app(store, manager, StudioBridge(studio_root or tmp_path / "no-studio"))
+        api = TestClient(app, base_url=HUB_URL)
+        api.__enter__()
+        opened.append(api)
+        deadline = time.monotonic() + 3
+        while not (links and links[-1].is_connected()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if first_report is not None:
+            links[-1].report(first_report)
+        return LiveHub(api, links, store)
+
+    yield _make
+    for api in opened:
+        api.__exit__(None, None, None)
