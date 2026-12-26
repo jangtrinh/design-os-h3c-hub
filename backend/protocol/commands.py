@@ -636,6 +636,13 @@ def build_command_payloads(
         raise ValueError(f"{action}: invalid parameter value ({exc})") from exc
 
 
+# While a job is printing these would ruin the part or crash the toolhead. Changing filament is normal
+# during a pause; homing, jogging or starting another print is not.
+_PRINTING_STATES = frozenset({"RUNNING", "PREPARE", "SLICING"})
+_BLOCKED_WHILE_PRINTING = frozenset({"extrude_retract", "load_filament", "unload_filament", "read_rfid"})
+_BLOCKED_DURING_JOB = frozenset({"project_file", "home", "move_axis", "switch_tool"})
+
+
 def _only_stops_something(action: str, params: dict[str, Any]) -> bool:
     if action in {"pause", "stop"}:
         return True
@@ -656,4 +663,13 @@ def check_send_allowed(action: str, params: dict[str, Any], snapshot: dict[str, 
         raise PrinterStateUnknownError(
             "The printer has not sent a full status report since it connected, so its mode, job and spools "
             "are unknown. Refresh the printer and try again; pause, stop and turning heat off still work."
+        )
+    state = str((snapshot.get("job") or {}).get("gcode_state") or "").upper()
+    printing = state in _PRINTING_STATES
+    if (action in _BLOCKED_DURING_JOB and (printing or state == "PAUSE")) or (
+        action in _BLOCKED_WHILE_PRINTING and printing
+    ):
+        raise SafetyInterlockError(
+            f"Safety interlock: '{action}' is not allowed while a job is active (state {state}). "
+            "Wait for the job to finish or stop it first."
         )

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+import zipfile
 
 import pytest
 from typer.testing import CliRunner
@@ -154,11 +155,22 @@ def test_cli_refuses_writes_without_a_full_report(direct_cli, ftps_calls, args):
 
 def test_cli_does_not_upload_without_a_full_report(direct_cli, ftps_calls, tmp_path):
     model = tmp_path / "part.3mf"
-    model.write_bytes(b"x")
+    with zipfile.ZipFile(model, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
     for args in (("print", "file", str(model), "--bed-clear"), ("files", "upload", str(model))):
         result, sent = direct_cli([DELTA], *args)
         assert result.exit_code == 1, result.output
         assert sent == [] and ftps_calls == []
+
+
+def test_cli_does_not_upload_over_a_running_job(direct_cli, full_report, ftps_calls, tmp_path):
+    model = tmp_path / "part.3mf"
+    with zipfile.ZipFile(model, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
+    running = {**full_report, "gcode_state": "RUNNING"}
+    result, sent = direct_cli([running], "print", "file", str(model), "--bed-clear")
+    assert result.exit_code == 3, result.output
+    assert sent == [] and ftps_calls == []
 
 
 def test_cli_can_stop_and_read_without_a_full_report(direct_cli):

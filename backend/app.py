@@ -464,12 +464,12 @@ def create_app(
     @app.post("/api/printers/{printer_id}/print-studio-plate", dependencies=[Depends(refuse_unknown_query)])
     def print_studio_plate(printer_id: str, body: PrintStudioPlateRequest) -> Any:
         rec = _require_printer_record(printer_id, include_secrets=True)
-        snap = manager.get_snapshot(printer_id) or {}
-        plates_data = studio.get_plates(product_id=body.product_id, variant_id=body.variant_id, printer_snapshot=snap)
-        variant = plates_data.get("selected_variant")
-        if not variant:
-            raise HTTPException(status_code=404, detail="3MF variant not found")
-        local_3mf = Path(variant["abs_path"])
+        try:
+            local_3mf = studio.find_printable_file(body.product_id, body.variant_id, body.plate_index)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         remote_name = local_3mf.name
 
         cmd_params = {

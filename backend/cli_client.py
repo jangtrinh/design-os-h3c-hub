@@ -46,6 +46,7 @@ from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
 from backend.protocol.mqtt_manager import confirm_published
 from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
 from backend.storage import HubStorage
+from backend.studio_bridge import require_sliced_plate
 
 
 class CliTransportError(RuntimeError):
@@ -895,6 +896,10 @@ class HubClient:
             raise CliValidationError(
                 "Build plate confirmation required: pass --bed-clear (or use --dry-run to preview)."
             )
+        try:
+            require_sliced_plate(local_path, plate)
+        except ValueError as exc:
+            raise CliValidationError(str(exc)) from exc
 
         pid = self.resolve_printer_id(printer_id)
         remote_name = local_path.name

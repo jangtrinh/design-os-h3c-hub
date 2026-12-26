@@ -4,6 +4,7 @@ import copy
 import json
 from pathlib import Path
 from typing import Any
+import zipfile
 
 import httpx
 import pytest
@@ -362,7 +363,8 @@ def test_print_file_dry_run_and_requires_bed_clear(
     monkeypatch.setattr(cli_client, "fetch_direct_snapshot", lambda *a, **kw: snap)
 
     model_file = tmp_path / "bracket.3mf"
-    model_file.write_bytes(b"PK\x03\x04fake-3mf")
+    with zipfile.ZipFile(model_file, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
 
     # --dry-run succeeds without --bed-clear
     dry_res = runner.invoke(app, ["--mode", "direct", "print", "file", str(model_file), "--dry-run", "--json"])
@@ -372,6 +374,13 @@ def test_print_file_dry_run_and_requires_bed_clear(
     assert dry_data["dry_run"] is True
     assert dry_data["upload"]["remote_path"] == "/bracket.3mf"
     assert dry_data["payloads"][0]["print"]["command"] == "project_file"
+
+    # A plate that is not in the file exits 2, in a preview too
+    no_plate = runner.invoke(
+        app, ["--mode", "direct", "print", "file", str(model_file), "--plate", "4", "--dry-run", "--json"]
+    )
+    assert no_plate.exit_code == 2
+    assert "plate 4" in json.loads(no_plate.stdout)["error"]
 
     # Without --bed-clear (and without --dry-run) exits 2
     no_clear = runner.invoke(app, ["--mode", "direct", "print", "file", str(model_file), "--json"])
