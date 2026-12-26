@@ -22,6 +22,20 @@ KNOWN_COLORS = {
 }
 
 
+def require_sliced_plate(path: Path, plate_index: int) -> None:
+    """Raise ValueError unless the 3MF carries G-code for the plate; the printer can run nothing else."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            entries = set(zf.namelist())
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise ValueError(f"{path.name} is not a readable 3MF file") from exc
+    if f"Metadata/plate_{plate_index}.gcode" in entries:
+        return
+    if any(name.startswith("Metadata/plate_") and name.endswith(".gcode") for name in entries):
+        raise ValueError(f"{path.name} has no G-code for plate {plate_index}")
+    raise ValueError(f"{path.name} is not sliced. Slice it in Bambu Studio and export the sliced file first")
+
+
 class StudioBridge:
     """Parses h3c-print-studio catalog, print-log, print plans, and .3mf variants."""
 
@@ -261,6 +275,18 @@ class StudioBridge:
             "selected_variant": selected_variant,
             "plates": plates,
         }
+
+    def find_printable_file(self, product_id: str, variant_id: str, plate_index: int) -> Path:
+        """Return the exact 3MF to print. Unlike get_plates, never falls back to another variant."""
+        variants: list[dict[str, Any]] = []
+        if product_id not in {"", ".", ".."} and Path(product_id).name == product_id:
+            variants = self._inspect_3mf_variants(self.root / "products" / product_id)
+        variant = next((v for v in variants if v["id"] == variant_id), None)
+        if variant is None:
+            raise FileNotFoundError(f"3MF variant '{variant_id}' not found for product '{product_id}'")
+        path = Path(variant["abs_path"])
+        require_sliced_plate(path, plate_index)
+        return path
 
     def get_plate_thumbnail(
         self, product_id: str, plate_index: int, variant_id: str | None = None

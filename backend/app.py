@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import ftplib
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.config import (
     FRONTEND_DIST_DIR,
@@ -20,8 +20,9 @@ from backend.config import (
     resolve_slicer_import,
     sanitize_value,
 )
+from backend.local_access import LocalAccessMiddleware
 from backend.protocol.camera_service import CameraService
-from backend.protocol.commands import SUPPORTED_ACTIONS, SafetyInterlockError
+from backend.protocol.commands import SUPPORTED_ACTIONS, SafetyInterlockError, check_send_allowed
 from backend.protocol.discovery import discover_printers, test_mqtt_connection
 from backend.protocol.ftps_client import delete_file_ftps, list_files_ftps, upload_file_ftps
 from backend.protocol.hms_decoder import HMSDecoder
@@ -31,7 +32,13 @@ from backend.storage import HubStorage
 from backend.studio_bridge import StudioBridge
 
 
-class PrinterCreateRequest(BaseModel):
+class StrictRequest(BaseModel):
+    """Refuses unknown fields: a misspelled dry_run must not turn into a real command."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class PrinterCreateRequest(StrictRequest):
     id: str = Field(default="", max_length=64)
     name: str = Field(min_length=1, max_length=80)
     model: str = Field(default="H3C", min_length=2, max_length=20)
@@ -43,7 +50,7 @@ class PrinterCreateRequest(BaseModel):
     enabled: bool = Field(default=True)
 
 
-class TestConnectionRequest(BaseModel):
+class TestConnectionRequest(StrictRequest):
     ip: str = Field(min_length=1, max_length=64)
     model: str = Field(default="H3C", max_length=20)
     serial: str = Field(default="")
@@ -51,13 +58,13 @@ class TestConnectionRequest(BaseModel):
     import_id: str = Field(default="")
 
 
-class CommandRequest(BaseModel):
+class CommandRequest(StrictRequest):
     action: str
     params: dict[str, Any] = Field(default_factory=dict)
     dry_run: bool = Field(default=False)
 
 
-class ManualSpoolRequest(BaseModel):
+class ManualSpoolRequest(StrictRequest):
     ams_id: str = Field(default="32")
     ui_slot: int = Field(ge=1, le=9)
     remain_g: int = Field(ge=0, le=5000)
@@ -67,7 +74,7 @@ class ManualSpoolRequest(BaseModel):
     note: str | None = None
 
 
-class PrintStudioPlateRequest(BaseModel):
+class PrintStudioPlateRequest(StrictRequest):
     product_id: str = Field(default="nodestack-service-pack-v19")
     variant_id: str
     plate_index: int = Field(ge=1, le=64)
@@ -78,6 +85,14 @@ class PrintStudioPlateRequest(BaseModel):
     use_ams: bool = True
     bed_clear_confirmed: bool = False
     dry_run: bool = False
+
+
+def refuse_unknown_query(request: Request) -> None:
+    """Reject query parameters the route does not declare; FastAPI drops them silently."""
+    declared = {p.alias for p in request.scope["route"].dependant.query_params}
+    unknown = sorted(set(request.query_params) - declared)
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unknown query parameter: {', '.join(unknown)}")
 
 
 def create_app(
@@ -103,12 +118,33 @@ def create_app(
             manager.stop_all()
 
     app = FastAPI(title="Bambu Hub", version="1.0.0", lifespan=lifespan)
+    app.add_middleware(LocalAccessMiddleware)
 
     def _require_printer_record(printer_id: str, include_secrets: bool = False) -> dict[str, Any]:
         rec = store.get_printer(printer_id, include_secrets=include_secrets)
         if rec is None:
             raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
         return rec
+
+    @app.exception_handler(CommandBlockedError)
+    async def command_blocked(_request: Request, exc: CommandBlockedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"error": exc.code, "message": str(exc), "payloads": exc.payloads},
+        )
+
+    @contextmanager
+    def _send_errors_as_http() -> Iterator[None]:
+        try:
+            yield
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except SafetyInterlockError as exc:
+            raise HTTPException(status_code=422, detail={"error": "safety_interlock", "message": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ConnectionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     def _validate_remote_path(raw_path: str, *, allow_root: bool) -> str:
         if "\x00" in raw_path or "\\" in raw_path:
@@ -137,7 +173,7 @@ def create_app(
     def onboarding_discover() -> dict[str, Any]:
         return discover_printers()
 
-    @app.post("/api/onboarding/test-connection")
+    @app.post("/api/onboarding/test-connection", dependencies=[Depends(refuse_unknown_query)])
     def onboarding_test_connection(body: TestConnectionRequest) -> dict[str, Any]:
         sn = body.serial.strip()
         code = body.access_code.strip()
@@ -152,7 +188,7 @@ def create_app(
     def list_printers() -> dict[str, Any]:
         return {"printers": manager.get_all_snapshots()}
 
-    @app.post("/api/printers")
+    @app.post("/api/printers", dependencies=[Depends(refuse_unknown_query)])
     def add_printer(body: PrinterCreateRequest) -> dict[str, Any]:
         data = body.model_dump()
         import_id = data.pop("import_id", "")
@@ -170,7 +206,7 @@ def create_app(
             manager.start_printer(store.get_printer(rec["id"], include_secrets=True))
         return {"printer": manager.get_snapshot(rec["id"]) or rec}
 
-    @app.delete("/api/printers/{printer_id}")
+    @app.delete("/api/printers/{printer_id}", dependencies=[Depends(refuse_unknown_query)])
     def delete_printer(printer_id: str) -> dict[str, Any]:
         manager.remove_printer(printer_id)
         deleted = store.delete_printer(printer_id)
@@ -178,7 +214,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
         return {"ok": True}
 
-    @app.post("/api/printers/{printer_id}/refresh")
+    @app.post("/api/printers/{printer_id}/refresh", dependencies=[Depends(refuse_unknown_query)])
     def refresh_printer(printer_id: str) -> dict[str, Any]:
         _require_printer_record(printer_id)
         snap = manager.refresh_printer(printer_id)
@@ -201,32 +237,17 @@ def create_app(
         _require_printer_record(printer_id)
         return {"actions": list(SUPPORTED_ACTIONS)}
 
-    @app.post("/api/printers/{printer_id}/command")
-    def run_command(printer_id: str, body: CommandRequest) -> Any:
-        try:
-            return manager.execute_command(
-                printer_id, body.action, body.params, dry_run=body.dry_run
-            )
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except SafetyInterlockError as exc:
-            raise HTTPException(status_code=422, detail={"error": "safety_interlock", "message": str(exc)}) from exc
-        except CommandBlockedError as exc:
-            return JSONResponse(
-                status_code=409,
-                content={"error": exc.code, "message": str(exc), "payloads": exc.payloads},
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except ConnectionError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+    @app.post("/api/printers/{printer_id}/command", dependencies=[Depends(refuse_unknown_query)])
+    def run_command(printer_id: str, body: CommandRequest) -> dict[str, Any]:
+        with _send_errors_as_http():
+            return manager.execute_command(printer_id, body.action, body.params, dry_run=body.dry_run)
 
     @app.get("/api/printers/{printer_id}/audit")
     def get_audit(printer_id: str, limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
         _require_printer_record(printer_id)
         return {"entries": store.list_audit(printer_id=printer_id, limit=limit)}
 
-    @app.put("/api/printers/{printer_id}/spools/manual")
+    @app.put("/api/printers/{printer_id}/spools/manual", dependencies=[Depends(refuse_unknown_query)])
     def update_manual_spool(printer_id: str, body: ManualSpoolRequest) -> dict[str, Any]:
         _require_printer_record(printer_id)
         updated = store.set_manual_spool(
@@ -255,7 +276,7 @@ def create_app(
             ) from exc
         return {"printer_id": printer_id, "dir": remote_dir, "files": files}
 
-    @app.delete("/api/printers/{printer_id}/files")
+    @app.delete("/api/printers/{printer_id}/files", dependencies=[Depends(refuse_unknown_query)])
     def delete_printer_file(
         printer_id: str,
         path: str = Query(..., min_length=1),
@@ -295,6 +316,12 @@ def create_app(
                 status_code=409,
                 content={"error": "read_only_cloud", "message": msg, "payloads": []},
             )
+
+        try:
+            check_send_allowed("delete_file", {}, snap or {})
+        except ConnectionError as exc:
+            store.log_audit(printer_id, "delete_file", {"path": remote_path}, [], "error_offline", str(exc))
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         sn, code = resolve_printer_credentials(rec)
         try:
@@ -436,15 +463,15 @@ def create_app(
             raise HTTPException(status_code=404, detail="Plate thumbnail not found")
         return Response(content=png, media_type="image/png")
 
-    @app.post("/api/printers/{printer_id}/print-studio-plate")
+    @app.post("/api/printers/{printer_id}/print-studio-plate", dependencies=[Depends(refuse_unknown_query)])
     def print_studio_plate(printer_id: str, body: PrintStudioPlateRequest) -> Any:
         rec = _require_printer_record(printer_id, include_secrets=True)
-        snap = manager.get_snapshot(printer_id) or {}
-        plates_data = studio.get_plates(product_id=body.product_id, variant_id=body.variant_id, printer_snapshot=snap)
-        variant = plates_data.get("selected_variant")
-        if not variant:
-            raise HTTPException(status_code=404, detail="3MF variant not found")
-        local_3mf = Path(variant["abs_path"])
+        try:
+            local_3mf = studio.find_printable_file(body.product_id, body.variant_id, body.plate_index)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         remote_name = local_3mf.name
 
         cmd_params = {
@@ -459,20 +486,26 @@ def create_app(
         }
 
         if body.dry_run:
-            res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=True)
+            with _send_errors_as_http():
+                res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=True)
             res["upload"] = {"local_path": str(local_3mf), "remote_path": remote_name, "bytes": local_3mf.stat().st_size}
             return res
 
         if not body.bed_clear_confirmed:
             raise HTTPException(status_code=400, detail="bed_clear_confirmed must be true before launching a print")
 
-        if snap.get("control_mode") == "read_only_cloud":
-            # Execute guard consistently without touching FTPS
-            return run_command(printer_id, CommandRequest(action="project_file", params=cmd_params, dry_run=False))
-
-        _, code = resolve_printer_credentials(rec)
-        uploaded_bytes = upload_file_ftps(rec["ip"], code, local_3mf, f"/{remote_name}")
-        res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=False)
+        with _send_errors_as_http():
+            manager.ensure_can_send(printer_id, "project_file", cmd_params)
+        sn, code = resolve_printer_credentials(rec)
+        try:
+            uploaded_bytes = upload_file_ftps(rec["ip"], code, local_3mf, f"/{remote_name}")
+        except (*ftplib.all_errors, OSError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=sanitize_value(f"FTPS upload failed: {exc}", serial=sn, access_code=code),
+            ) from exc
+        with _send_errors_as_http():
+            res = manager.execute_command(printer_id, "project_file", cmd_params, dry_run=False)
         res["upload"] = {"remote_path": remote_name, "bytes": uploaded_bytes}
         return res
 
@@ -503,10 +536,14 @@ def create_app(
         def serve_spa(full_path: str) -> FileResponse:
             if full_path.startswith("api/") or full_path == "ws":
                 raise HTTPException(status_code=404, detail="Not found")
-            candidate = FRONTEND_DIST_DIR / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(FRONTEND_DIST_DIR / "index.html")
+            root = FRONTEND_DIST_DIR.resolve()
+            try:
+                candidate = (root / full_path).resolve()
+                if candidate.is_relative_to(root) and candidate.is_file():
+                    return FileResponse(candidate)
+            except (OSError, ValueError) as exc:  # e.g. a NUL byte or a name that is too long
+                raise HTTPException(status_code=404, detail="Not found") from exc
+            return FileResponse(root / "index.html")
 
     return app
 

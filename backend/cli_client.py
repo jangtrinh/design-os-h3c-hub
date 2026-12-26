@@ -32,6 +32,7 @@ from backend.protocol.commands import (
     SUPPORTED_ACTIONS,
     SafetyInterlockError,
     build_command_payloads,
+    check_send_allowed,
 )
 from backend.protocol.discovery import discover_printers, test_mqtt_connection
 from backend.protocol.ftps_client import (
@@ -42,8 +43,10 @@ from backend.protocol.ftps_client import (
 )
 from backend.protocol.hms_decoder import HMSDecoder
 from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
-from backend.protocol.parser import deep_merge_print_state, parse_printer_snapshot
+from backend.protocol.mqtt_manager import confirm_published
+from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
 from backend.storage import HubStorage
+from backend.studio_bridge import require_sliced_plate
 
 
 class CliTransportError(RuntimeError):
@@ -91,6 +94,10 @@ def _validate_remote_path(raw_path: str, *, allow_root: bool) -> str:
     return "/" + "/".join(clean_parts)
 
 
+# How long a read waits for the full report once partial ones are arriving.
+PARTIAL_REPORT_GRACE_S = 3.0
+
+
 def _new_tls_mqtt_client(client_id: str, access_code: str) -> mqtt.Client:
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
@@ -125,7 +132,11 @@ def fetch_direct_snapshot(
     storage: HubStorage | None = None,
     manual_overrides: dict[tuple[str, int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run a standalone one-shot TLS 8883 MQTT session to capture live printer state."""
+    """Run a standalone one-shot TLS 8883 MQTT session to capture live printer state.
+
+    Waits for the full report. If only partial ones arrive the snapshot is still returned for reading,
+    marked "offline" so that writes are refused.
+    """
     clean_ip = (ip or "").strip()
     clean_sn = (serial or "").strip()
     clean_code = (access_code or "").strip()
@@ -139,8 +150,7 @@ def fetch_direct_snapshot(
     raw_print: dict[str, Any] = {}
     auth_error: str | None = None
     first_print_ts: float | None = None
-    last_print_ts: float | None = None
-    has_rich = False
+    state_complete = False
 
     client = _new_tls_mqtt_client(f"bambu-hub-cli-{os.getpid()}", clean_code)
 
@@ -158,7 +168,7 @@ def fetch_direct_snapshot(
             wake_evt.set()
 
     def on_message(_cli: mqtt.Client, _ud: Any, msg: mqtt.MQTTMessage) -> None:
-        nonlocal raw_print, first_print_ts, last_print_ts, has_rich
+        nonlocal raw_print, first_print_ts, state_complete
         try:
             data = json.loads(msg.payload.decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
@@ -170,13 +180,7 @@ def fetch_direct_snapshot(
             raw_print = deep_merge_print_state(raw_print, data["print"])
             if first_print_ts is None:
                 first_print_ts = now
-            last_print_ts = now
-            if (
-                "gcode_state" in raw_print
-                or "nozzle_temper" in raw_print
-                or "bed_temper" in raw_print
-            ):
-                has_rich = True
+            state_complete = state_complete or is_full_report(data["print"])
         wake_evt.set()
 
     client.on_connect = on_connect
@@ -200,13 +204,9 @@ def fetch_direct_snapshot(
             with lock:
                 if auth_error is not None:
                     raise CliTransportError(auth_error)
-                if has_rich:
+                if state_complete:
                     break
-                if (
-                    first_print_ts is not None
-                    and last_print_ts is not None
-                    and (time.monotonic() - last_print_ts) >= 0.35
-                ):
+                if first_print_ts is not None and time.monotonic() - first_print_ts >= PARTIAL_REPORT_GRACE_S:
                     break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -221,7 +221,7 @@ def fetch_direct_snapshot(
                 raise CliTransportError(
                     f"Timed out waiting for telemetry from {clean_ip}:{MQTT_PORT} (check IP and Serial)."
                 )
-            merged_print = dict(raw_print)
+            merged_print, complete = dict(raw_print), state_complete
     finally:
         _stop_mqtt_client(client)
 
@@ -242,6 +242,7 @@ def fetch_direct_snapshot(
         connected=True,
         last_seen_iso=datetime.now(timezone.utc).isoformat(),
         access_code=clean_code,
+        state_complete=complete,
     )
     return sanitize_value(snap, serial=clean_sn, access_code=clean_code)
 
@@ -288,9 +289,10 @@ def _publish_direct_mqtt(
 
         topic = f"device/{serial}/request"
         for payload in payloads:
-            info = client.publish(topic, json.dumps(payload), qos=0)
-            if info is not None and hasattr(info, "wait_for_publish"):
-                info.wait_for_publish(timeout=5.0)
+            try:
+                confirm_published(client.publish(topic, json.dumps(payload), qos=0))
+            except ConnectionError as exc:
+                raise CliTransportError(str(exc)) from exc
     finally:
         _stop_mqtt_client(client)
 
@@ -709,6 +711,27 @@ class HubClient:
             "bed_c": thermals.get("bed_c"),
         }
 
+    def _refuse_unsafe_send(
+        self,
+        printer_id: str,
+        action: str,
+        params: dict[str, Any],
+        payloads: list[dict[str, Any]],
+        snap: dict[str, Any],
+        log: bool,
+    ) -> None:
+        """Apply the shared pre-send check, record a refusal, and raise the matching CLI error."""
+        try:
+            check_send_allowed(action, params, snap)
+        except SafetyInterlockError as exc:
+            if log:
+                self.storage.log_audit(printer_id, action, params, payloads, "blocked_safety", str(exc))
+            raise CliSafetyError(str(exc)) from exc
+        except ConnectionError as exc:
+            if log:
+                self.storage.log_audit(printer_id, action, params, payloads, "error_offline", str(exc))
+            raise CliTransportError(str(exc)) from exc
+
     def _execute_direct(
         self,
         printer_id: str | None,
@@ -760,6 +783,7 @@ class HubClient:
             if in_db:
                 self.storage.log_audit(pid, action, params, payloads, "blocked_cloud_mode", msg)
             raise CliCloudBlockedError(msg)
+        self._refuse_unsafe_send(pid, action, params, payloads, snap, log=in_db)
 
         _publish_direct_mqtt(ip, sn, code, payloads, timeout=min(self.timeout, 5.0))
         entry = (
@@ -872,6 +896,10 @@ class HubClient:
             raise CliValidationError(
                 "Build plate confirmation required: pass --bed-clear (or use --dry-run to preview)."
             )
+        try:
+            require_sliced_plate(local_path, plate)
+        except ValueError as exc:
+            raise CliValidationError(str(exc)) from exc
 
         pid = self.resolve_printer_id(printer_id)
         remote_name = local_path.name
@@ -900,8 +928,9 @@ class HubClient:
             if snap.get("control_mode") == "read_only_cloud":
                 # Let Hub record blocked_cloud_mode audit entry and return 409 -> CliCloudBlockedError
                 return self.execute_command(pid, "project_file", cmd_params, dry_run=False)
-            if not snap.get("connected") or snap.get("control_mode") == "offline":
+            if not snap.get("connected"):
                 raise CliTransportError(f"Printer '{pid}' is offline in Bambu Hub.")
+            self._refuse_unsafe_send(pid, "project_file", cmd_params, [], snap, log=False)
 
             ip, sn, code, _in_db = self._resolve_local_creds_for_ftps(pid)
             try:
@@ -942,6 +971,7 @@ class HubClient:
             if in_db:
                 self.storage.log_audit(pid, "project_file", cmd_params, payloads, "blocked_cloud_mode", msg)
             raise CliCloudBlockedError(msg)
+        self._refuse_unsafe_send(pid, "project_file", cmd_params, payloads, snap, log=in_db)
 
         try:
             uploaded_bytes = upload_file_ftps(
@@ -1174,6 +1204,9 @@ class HubClient:
                     pid, "upload_file", {"local_path": str(src), "remote_path": clean_remote}, [], "blocked_cloud_mode", msg
                 )
             raise CliCloudBlockedError(msg)
+        self._refuse_unsafe_send(
+            pid, "upload_file", {"local_path": str(src), "remote_path": clean_remote}, [], snap, log=in_db
+        )
 
         ip, sn, code, in_db = self._resolve_local_creds_for_ftps(pid)
         try:
@@ -1250,6 +1283,7 @@ class HubClient:
             if in_db:
                 self.storage.log_audit(pid, "delete_file", {"path": clean_remote}, [], "blocked_cloud_mode", msg)
             raise CliCloudBlockedError(msg)
+        self._refuse_unsafe_send(pid, "delete_file", {"path": clean_remote}, [], snap, log=in_db)
 
         try:
             delete_file_ftps(ip, code, clean_remote, timeout=max(self.timeout, 15.0))

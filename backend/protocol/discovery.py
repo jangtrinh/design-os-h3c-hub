@@ -18,7 +18,7 @@ from backend.config import (
     list_slicer_conf_printers,
     mask_serial,
 )
-from backend.protocol.parser import parse_printer_snapshot
+from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
 
 _SSDP_MCAST_ADDR = "239.255.255.250"
 _SSDP_PORTS = (2021, 1990)
@@ -204,6 +204,7 @@ def test_mqtt_connection(
         "message": f"Cannot reach port {MQTT_PORT} on {clean_ip}. Verify power, IP, and local subnet.",
     }
     raw_print: dict[str, Any] = {}
+    state_complete = False
 
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
@@ -233,17 +234,20 @@ def test_mqtt_connection(
             done_evt.set()
 
     def on_message(_cli: mqtt.Client, _ud: Any, msg: mqtt.MQTTMessage) -> None:
+        nonlocal raw_print, state_complete
         try:
             data = json.loads(msg.payload.decode("utf-8", errors="replace"))
         except json.JSONDecodeError:
             return
         if isinstance(data, dict) and isinstance(data.get("print"), dict):
-            raw_print.update(data["print"])
+            raw_print = deep_merge_print_state(raw_print, data["print"])
+            state_complete = state_complete or is_full_report(data["print"])
             snap = parse_printer_snapshot(
                 {"id": "probe", "name": "Probe", "model": model, "ip": clean_ip, "serial": clean_sn},
                 raw_print,
                 connected=True,
                 access_code=clean_code,
+                state_complete=state_complete,
             )
             result.clear()
             result.update(
@@ -258,7 +262,8 @@ def test_mqtt_connection(
                     "bed_c": (snap.get("thermals") or {}).get("bed_c"),
                 }
             )
-            done_evt.set()
+            if state_complete:
+                done_evt.set()
 
     client.on_connect = on_connect
     client.on_message = on_message

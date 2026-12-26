@@ -84,6 +84,17 @@ When registering via `POST /api/printers` without an `id`, the backend derives a
 | **Cloud** (`read_only_cloud`) | Default Cloud-bound mode (`MQTT_SIGNATURE_REQUIRED = 1`) | Full live telemetry, AMS / SwapTek state, HMS decoding, and `dry_run=true` payload previews. Write commands (`POST /api/printers/{id}/command`) return HTTP `409 Conflict`. |
 | **LAN Liveview** | `Network -> LAN Only Liveview` enabled (Cloud stays active) | Adds local `RTSPS:322` camera streaming (`backend/protocol/camera_service.py`) while keeping Cloud access. |
 | **LAN + Dev Mode** (`unlocked_lan_dev`) | `LAN Only Mode` + `Developer Mode` enabled (`MQTT_SIGNATURE_REQUIRED = 0`) | Unlocks local commands (pause/stop, lights, fans, temperatures, AMS drying with PLA safety interlock, and `FTPS:990` `.3mf` upload + `project_file` print start with `bed_clear_confirmed=true`). |
+| **Not ready** (`offline`) | Not connected, or no full status report yet on this connection | Telemetry is shown as it arrives. Writes return HTTP `503` until the printer has reported its mode, job and spools. |
+
+### When a write is refused
+
+These checks are the same for the web UI, the API and both CLI modes. `dry_run=true` previews skip the first two.
+
+- **State unknown (`503`, CLI exit `1`):** no full status report since the last connect. `pause`, `stop`, stopping a dryer and setting a heater to `0` are never held back by this. In CLI `--mode direct` they still need the printer to answer at least once, since silence can mean a wrong serial.
+- **Job active (`422`, CLI exit `3`):** new prints, homing, jogging and tool changes are refused while a job is running or paused. Extruding, loading, unloading and reading RFID are refused while it is running and allowed during a pause.
+- **Drying at 55 °C or more (`422`, CLI exit `3`):** refused when the heated bay holds PLA or a spool the hub cannot identify, or when the printer has not reported that AMS unit. The drying command has no zone field and the AMS 3H heats its two-slot bay, so that bay is checked whatever `zone_id` says. Set the filament type of an unidentified spool, or pass `force_override=true`.
+- **Unknown field, query or parameter (`422` / `400`, CLI exit `2`):** a misspelled name such as `dryRun` is an error and nothing is sent.
+- **Studio print (`404` / `400`):** the named 3MF variant must exist and contain G-code for the chosen plate.
 
 ---
 
@@ -117,7 +128,7 @@ Control and monitor printers directly from the terminal without opening the web 
 | `0` | Success |
 | `1` | Network / transport error (unreachable printer, MQTT auth failure, Hub daemon unavailable, FTPS / TCP 6000 error) |
 | `2` | Validation or CLI input error (invalid arguments, missing `--bed-clear`, ambiguous or missing printer) |
-| `3` | Hardware safety interlock triggered (e.g. AMS drying `>= 55 C` with PLA in bay, or cold nozzle extrusion/retraction `< 170 C` without `--force`) |
+| `3` | Hardware safety interlock triggered (e.g. AMS drying `>= 55 C` with PLA in bay, cold nozzle extrusion/retraction `< 170 C` without `--force`, or homing / jogging / printing over an active job) |
 | `4` | Blocked by read-only Cloud Mode (`read_only_cloud`; enable LAN-Only + Developer Mode to unlock writes) |
 
 ### Command Reference
@@ -158,6 +169,7 @@ Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:
 | :--- | :--- | :--- |
 | `BAMBU_HUB_HOST` | `127.0.0.1` | Bind host for Uvicorn (`backend/config.py`). |
 | `BAMBU_HUB_PORT` | `4109` | Bind port for Uvicorn (`backend/config.py`). |
+| `BAMBU_HUB_ALLOWED_HOSTS` | *(unset)* | Extra host names, separated by commas, that may be used to open the hub. `localhost`, `*.localhost`, IP addresses and `BAMBU_HUB_HOST` always work; other names get HTTP `403`. |
 | `BAMBU_HUB_DATA_DIR` | `./data` | Directory for SQLite DB (`bambu_hub.db`) and `media_cache/`. |
 | `BAMBU_STUDIO_REPO` | `../h3c-print-studio` | Optional local print-studio repo for `/api/studio/*`; returns `studio_configured: false` when absent. |
 | `BAMBU_STUDIO_CONF` | *(auto-detect)* | Explicit override path to `BambuStudio.conf` or `OrcaSlicer.conf`. |
@@ -173,6 +185,7 @@ Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:
 - **Single-Port Local Server:** `backend/app.py` (`create_app`) serves `/api/*`, `/ws`, and static SPA assets from `frontend/dist` on `http://127.0.0.1:4109`.
 - **Local Printer Protocols:** `MqttManager` / `PrinterWorker` maintain persistent `TLS:8883` MQTT connections (`backend/protocol/mqtt_manager.py`), alongside `FTPS:990` (`ftps_client.py`), `TCP:6000` (`media_tcp6000.py`), and `RTSPS:322` (`camera_service.py`).
 - **Zero-Secret APIs:** Access codes and raw serials stay on disk in local SQLite (`data/bambu_hub.db`) or local slicer `.conf` files. Discovery returns opaque `import_id` handles (`studio:<n>`), `mask_serial()` truncates serials to `XXXX***`, and `sanitize_value()` strips secrets from HTTP and WebSocket responses.
+- **Local Callers Only:** The hub has no login. `backend/local_access.py` refuses requests that come from another web origin or use a host name the hub does not know (see `BAMBU_HUB_ALLOWED_HOSTS`).
 
 ---
 

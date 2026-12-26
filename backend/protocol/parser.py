@@ -15,6 +15,7 @@ from backend.protocol.constants import (
     PrintFunValues,
     SPEED_PROFILES,
     STAGES,
+    WIDE_SPOOL_IDS,
     HomeFlagValues,
     StatFlagValues,
     get_model_capabilities,
@@ -22,17 +23,56 @@ from backend.protocol.constants import (
 from backend.protocol.hms_decoder import HMSDecoder
 
 
-def deep_merge_print_state(base: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
-    """Merge an incremental MQTT `print` payload into the retained printer state."""
-    if not isinstance(delta, dict):
-        return base
+CONTROL_MODE_FIELDS = ("fun", "flag3")
+# Lists whose entries a partial report updates one by one, with the field that identifies an entry.
+# Every other list (alerts, lights, skipped objects) arrives complete and replaces the old one.
+_KEYED_LISTS = {"ams": "id", "tray": "id", "zone_info": "zone_id", "vir_slot": "id"}
+
+
+def is_full_report(print_payload: dict[str, Any]) -> bool:
+    """True for a complete status frame; partial frames carry a non-zero `msg`."""
+    return print_payload.get("command") == "push_status" and not print_payload.get("msg")
+
+
+def _still_identified(name: str, slot: dict[str, Any]) -> bool:
+    """Bit 0 of the state is "spool in slot", bit 1 "its filament data is known"; the old enum's 3 means loaded.
+
+    Wide spools are reported as 257, without bit 1, even when their filament data is known.
+    """
+    needed = 0b01 if name == "vir_slot" else 0b11
+    state = _to_int(slot.get("state"))
+    return state is not None and state & needed == needed
+
+
+def _merge_keyed_list(name: str, base: list[Any], delta: list[Any], id_field: str) -> list[Any]:
+    out = {str(item.get(id_field)): item for item in base if isinstance(item, dict)}
+    for item in delta:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get(id_field))
+        emptied = name in {"tray", "vir_slot"} and item.keys() <= {"id", "state"} and not _still_identified(name, item)
+        out[key] = copy.deepcopy(item) if emptied or key not in out else _merge_dict(out[key], item, partial=True)
+    return list(out.values())
+
+
+def _merge_dict(base: dict[str, Any], delta: dict[str, Any], partial: bool) -> dict[str, Any]:
     out = copy.deepcopy(base)
     for k, v in delta.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = deep_merge_print_state(out[k], v)
+        old = out.get(k)
+        if isinstance(v, dict) and isinstance(old, dict):
+            out[k] = _merge_dict(old, v, partial)
+        elif partial and k in _KEYED_LISTS and isinstance(v, list) and isinstance(old, list):
+            out[k] = _merge_keyed_list(k, old, v, _KEYED_LISTS[k])
         else:
             out[k] = copy.deepcopy(v)
     return out
+
+
+def deep_merge_print_state(base: dict[str, Any], delta: dict[str, Any]) -> dict[str, Any]:
+    """Merge an MQTT `print` payload into the retained printer state."""
+    if not isinstance(delta, dict):
+        return base
+    return _merge_dict(base, delta, partial=not is_full_report(delta))
 
 
 def _to_float(val: Any) -> float | None:
@@ -98,6 +138,9 @@ def describe_color(raw_color: str | None) -> tuple[str | None, str | None]:
     return f"#{hex_clean}", None
 
 
+AMS_2_PRO_TYPE = 3  # low nibble of the unit's `info` field
+
+
 def _parse_hex_int(raw: Any) -> int:
     if isinstance(raw, int):
         return raw
@@ -156,6 +199,7 @@ def _parse_tray(
         "remain_pct": clean_pct,
         "remain_g": clean_g,
         "manual_override_g": manual_g,
+        "manual_material": (manual.get("material") or None) if manual else None,
         "manual_note": manual.get("note") if manual else None,
         "effective_remain_g": effective_g,
         "weight_g": clean_weight or (manual.get("total_g") if manual else 1000),
@@ -190,8 +234,13 @@ def parse_printer_snapshot(
     connected: bool = False,
     last_seen_iso: str | None = None,
     access_code: str = "",
+    state_complete: bool = True,
 ) -> dict[str, Any]:
-    """Build normalized, sanitized Hub state JSON from raw MQTT telemetry."""
+    """Build normalized, sanitized Hub state JSON from raw MQTT telemetry.
+
+    Pass state_complete=False while only partial reports have arrived: the mode bits may be missing,
+    so the printer must not be presented as writable.
+    """
     model = (printer_record.get("model") or "H3C").upper()
     caps = get_model_capabilities(model)
     serial = str(printer_record.get("serial") or "")
@@ -235,7 +284,10 @@ def parse_printer_snapshot(
     else:
         sig_required = (flag3_int & PrintFlag3Values.AUTHORIZATION_CONTROL_ENABLED) != 0
     remote_drying_supported = (fun2_int & PrintFun2Values.REMOTE_DRYING) != 0 if p.get("fun2") else False
-    control_mode = "read_only_cloud" if sig_required else "unlocked_lan_dev"
+    if sig_required:
+        control_mode = "read_only_cloud"
+    else:
+        control_mode = "unlocked_lan_dev" if connected and state_complete else "offline"
 
     # Job & progress
     gcode_state = str(p.get("gcode_state") or "IDLE")
@@ -371,6 +423,7 @@ def parse_printer_snapshot(
             "unit_id": uid,
             "unit_id_int": int(uid) if uid.isdigit() else 0,
             "model": "AMS 3H" if (uid == "32" or bool(zones)) else "AMS",
+            "max_drying_temp_c": 65 if _parse_hex_int(unit.get("info")) & 0xF == AMS_2_PRO_TYPE else 85,
             "temp_c": _to_float(unit.get("temp")),
             "humidity_pct": _to_int(unit.get("humidity_raw")),
             "humidity_index": _to_int(unit.get("humidity")),
@@ -399,7 +452,8 @@ def parse_printer_snapshot(
         for vt in p["vir_slot"]:
             if isinstance(vt, dict):
                 parsed = _parse_tray(vt, "ext", overrides)
-                if parsed["loaded"]:
+                # A wide spool matters to the drying interlock even when its type and colour are unknown.
+                if parsed["loaded"] or parsed["slot_id"] in WIDE_SPOOL_IDS:
                     virtual_slots.append(parsed)
     elif isinstance(p.get("vt_tray"), dict):
         parsed = _parse_tray(p["vt_tray"], "ext", overrides)
