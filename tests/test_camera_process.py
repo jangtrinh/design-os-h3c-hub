@@ -46,6 +46,13 @@ def test_the_access_code_is_not_an_argument(ffmpeg, capture):
     assert f"file 'rtsps://bblp:{ENCODED}@192.0.2.50:322/streaming/live/1'" in (ffmpeg / "stdin").read_text().splitlines()
 
 
+@pytest.mark.parametrize("ip", ["fd00::50", "fe80::1%en0"])
+def test_an_ipv6_address_is_bracketed(ffmpeg, monkeypatch, ip):
+    monkeypatch.setitem(RECORD, "ip", ip)
+    _snapshot()
+    assert f"@[{ip}]:322/streaming/live/1'" in (ffmpeg / "stdin").read_text()
+
+
 def test_an_allowed_host_name_stays_inside_the_quotes(ffmpeg, monkeypatch):
     monkeypatch.setenv("BAMBU_HUB_ALLOW_PUBLIC_IP", "1")
     monkeypatch.setitem(RECORD, "ip", "a'\nfile 'b")

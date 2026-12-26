@@ -67,6 +67,8 @@ def _rtsp_input(ip: str, code: str) -> tuple[list[str], bytes]:
     Every local user can list process arguments, so the address with the access code travels on stdin.
     """
     host = quote(printer_address(ip), safe=":%")
+    if ":" in host:
+        host = f"[{host}]"
     url = f"rtsps://bblp:{quote(code, safe='')}@{host}:{RTSPS_PORT}/streaming/live/1"
     args = ["-protocol_whitelist", "pipe,rtsps,rtsp,rtp,tls,tcp,crypto", "-f", "concat", "-safe", "0", "-i", "pipe:0"]
     return args, f"ffconcat version 1.0\nfile '{url}'\noption rtsp_transport tcp\n".encode()
