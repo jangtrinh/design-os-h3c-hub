@@ -15,6 +15,7 @@ import time
 from typing import Any
 
 from backend.config import TCP6000_PORT
+from backend.protocol.printer_address import printer_address
 
 MAGIC_LOGIN = 0x0101013F
 MAGIC_CTRL = 0x0102013F
@@ -155,7 +156,7 @@ class Tcp6000MediaClient:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        raw = socket.create_connection((self.host, TCP6000_PORT), timeout=self.timeout)
+        raw = socket.create_connection((printer_address(self.host), TCP6000_PORT), timeout=self.timeout)
         try:
             self._ssl = ctx.wrap_socket(raw, server_hostname=self.serial or self.host)
             self._ssl.settimeout(self.timeout)

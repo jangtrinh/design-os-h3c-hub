@@ -170,6 +170,7 @@ Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:
 | `BAMBU_HUB_HOST` | `127.0.0.1` | Bind host for Uvicorn (`backend/config.py`). |
 | `BAMBU_HUB_PORT` | `4109` | Bind port for Uvicorn (`backend/config.py`). |
 | `BAMBU_HUB_ALLOWED_HOSTS` | *(unset)* | Extra host names, separated by commas, that may be used to open the hub. `localhost`, `*.localhost`, IP addresses and `BAMBU_HUB_HOST` always work; other names get HTTP `403`. |
+| `BAMBU_HUB_ALLOW_PUBLIC_IP` | *(unset)* | Set to `1` to let the hub and the CLI connect to a printer at a public IP address. By default the access code is only sent to private, loopback, link-local and VPN (`100.64.0.0/10`) addresses. |
 | `BAMBU_HUB_DATA_DIR` | `./data` | Directory for SQLite DB (`bambu_hub.db`) and `media_cache/`. |
 | `BAMBU_STUDIO_REPO` | `../h3c-print-studio` | Optional local print-studio repo for `/api/studio/*`; returns `studio_configured: false` when absent. |
 | `BAMBU_STUDIO_CONF` | *(auto-detect)* | Explicit override path to `BambuStudio.conf` or `OrcaSlicer.conf`. |
@@ -185,6 +186,7 @@ Set in `.env` (sourced automatically by `./run.sh`) or your shell environment:
 - **Single-Port Local Server:** `backend/app.py` (`create_app`) serves `/api/*`, `/ws`, and static SPA assets from `frontend/dist` on `http://127.0.0.1:4109`.
 - **Local Printer Protocols:** `MqttManager` / `PrinterWorker` maintain persistent `TLS:8883` MQTT connections (`backend/protocol/mqtt_manager.py`), alongside `FTPS:990` (`ftps_client.py`), `TCP:6000` (`media_tcp6000.py`), and `RTSPS:322` (`camera_service.py`).
 - **Zero-Secret APIs:** Access codes and raw serials stay on disk in local SQLite (`data/bambu_hub.db`) or local slicer `.conf` files. Discovery returns opaque `import_id` handles (`studio:<n>`), `mask_serial()` truncates serials to `XXXX***`, and `sanitize_value()` strips secrets from HTTP and WebSocket responses.
+- **Local Printers Only:** `backend/protocol/printer_address.py` checks the address before every connection that carries the access code. A host name is resolved once and the hub connects to the address it checked. See `BAMBU_HUB_ALLOW_PUBLIC_IP`.
 - **Local Callers Only:** The hub has no login. `backend/local_access.py` refuses requests that come from another web origin or use a host name the hub does not know (see `BAMBU_HUB_ALLOWED_HOSTS`).
 
 ---

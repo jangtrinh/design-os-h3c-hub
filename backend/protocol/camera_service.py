@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from backend.config import MEDIA_CACHE_DIR, RTSPS_PORT, TCP6000_PORT, resolve_printer_credentials
 from backend.protocol.media_tcp6000 import Tcp6000MediaClient
+from backend.protocol.printer_address import printer_address
 
 
 def _port_open(host: str, port: int, timeout: float = 0.8) -> bool:
@@ -29,6 +30,7 @@ def capture_tcp6000_jpeg_frame(host: str, access_code: str, timeout: float = 4.0
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     auth = struct.pack("<IIII", 0x40, 0x3000, 0, 0) + b"bblp".ljust(32, b"\x00") + access_code.encode().ljust(32, b"\x00")
+    host = printer_address(host)
     with ctx.wrap_socket(socket.create_connection((host, TCP6000_PORT), timeout=timeout), server_hostname=host) as s:
         s.settimeout(timeout)
         s.sendall(auth)
@@ -103,7 +105,7 @@ class CameraService:
         cam = snapshot.get("camera") or {}
 
         if source in ("auto", "rtsp") and cam.get("rtsp_enabled") and _port_open(ip, RTSPS_PORT):
-            rtsp_url = f"rtsps://bblp:{quote(code, safe='')}@{ip}:{RTSPS_PORT}/streaming/live/1"
+            rtsp_url = f"rtsps://bblp:{quote(code, safe='')}@{printer_address(ip)}:{RTSPS_PORT}/streaming/live/1"
             cmd = [
                 "ffmpeg", "-y", "-rtsp_transport", "tcp", "-i", rtsp_url,
                 "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
@@ -143,7 +145,7 @@ class CameraService:
 
     async def stream_rtsp_mjpeg(self, printer_record: dict[str, Any]) -> AsyncIterator[bytes]:
         _, code = resolve_printer_credentials(printer_record)
-        ip = printer_record["ip"]
+        ip = printer_address(printer_record["ip"])
         rtsp_url = f"rtsps://bblp:{quote(code, safe='')}@{ip}:{RTSPS_PORT}/streaming/live/1"
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-rtsp_transport", "tcp", "-i", rtsp_url,

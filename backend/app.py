@@ -28,6 +28,7 @@ from backend.protocol.ftps_client import delete_file_ftps, list_files_ftps, uplo
 from backend.protocol.hms_decoder import HMSDecoder
 from backend.protocol.media_tcp6000 import Tcp6000Error, Tcp6000MediaClient
 from backend.protocol.mqtt_manager import CommandBlockedError, MqttManager
+from backend.protocol.printer_address import PublicAddressError, printer_address
 from backend.storage import HubStorage
 from backend.studio_bridge import StudioBridge
 
@@ -201,6 +202,12 @@ def create_app(
         if not data.get("id", "").strip():
             base = "".join(ch.lower() if ch.isalnum() else "-" for ch in data["name"]).strip("-")
             data["id"] = base[:40] or "printer-1"
+        try:
+            printer_address(data["ip"])
+        except PublicAddressError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError:
+            pass  # a name that does not resolve yet; every connection checks it again
         rec = store.upsert_printer(data)
         if rec.get("enabled"):
             manager.start_printer(store.get_printer(rec["id"], include_secrets=True))
@@ -351,7 +358,7 @@ def create_app(
         try:
             with Tcp6000MediaClient(rec["ip"], sn, code, timeout=10.0) as client:
                 files = client.list_files(media_type=media_type)
-        except Tcp6000Error as exc:
+        except (Tcp6000Error, OSError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         cache_dir = MEDIA_CACHE_DIR / printer_id / media_type
         for f in files:
@@ -384,7 +391,7 @@ def create_app(
             try:
                 with Tcp6000MediaClient(rec["ip"], sn, code, timeout=12.0) as client:
                     client.download_file(path, target)
-            except Tcp6000Error as exc:
+            except (Tcp6000Error, OSError) as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         media_mime = "video/mp4" if safe_name.lower().endswith(".mp4") else "application/octet-stream"
@@ -427,6 +434,10 @@ def create_app(
         st = camera.get_status(rec, snap)
         if st["mode"] != "rtsp" or not st["live_available"]:
             raise HTTPException(status_code=409, detail="RTSP live stream unavailable in current printer mode")
+        try:
+            printer_address(rec["ip"])
+        except OSError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         return StreamingResponse(
             camera.stream_rtsp_mjpeg(rec),
             media_type="multipart/x-mixed-replace; boundary=ffmpeg",
