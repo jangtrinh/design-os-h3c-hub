@@ -173,7 +173,7 @@ def create_app(
     def onboarding_discover() -> dict[str, Any]:
         return discover_printers()
 
-    @app.post("/api/onboarding/test-connection")
+    @app.post("/api/onboarding/test-connection", dependencies=[Depends(refuse_unknown_query)])
     def onboarding_test_connection(body: TestConnectionRequest) -> dict[str, Any]:
         sn = body.serial.strip()
         code = body.access_code.strip()
@@ -188,7 +188,7 @@ def create_app(
     def list_printers() -> dict[str, Any]:
         return {"printers": manager.get_all_snapshots()}
 
-    @app.post("/api/printers")
+    @app.post("/api/printers", dependencies=[Depends(refuse_unknown_query)])
     def add_printer(body: PrinterCreateRequest) -> dict[str, Any]:
         data = body.model_dump()
         import_id = data.pop("import_id", "")
@@ -214,7 +214,7 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Printer '{printer_id}' not found")
         return {"ok": True}
 
-    @app.post("/api/printers/{printer_id}/refresh")
+    @app.post("/api/printers/{printer_id}/refresh", dependencies=[Depends(refuse_unknown_query)])
     def refresh_printer(printer_id: str) -> dict[str, Any]:
         _require_printer_record(printer_id)
         snap = manager.refresh_printer(printer_id)
@@ -247,7 +247,7 @@ def create_app(
         _require_printer_record(printer_id)
         return {"entries": store.list_audit(printer_id=printer_id, limit=limit)}
 
-    @app.put("/api/printers/{printer_id}/spools/manual")
+    @app.put("/api/printers/{printer_id}/spools/manual", dependencies=[Depends(refuse_unknown_query)])
     def update_manual_spool(printer_id: str, body: ManualSpoolRequest) -> dict[str, Any]:
         _require_printer_record(printer_id)
         updated = store.set_manual_spool(

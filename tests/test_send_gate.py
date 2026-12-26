@@ -72,6 +72,17 @@ def test_cloud_mode_still_refuses_a_stop(make_hub, h3c_sample_payload):
     assert hub.link.commands == []
 
 
+def test_a_stop_is_not_held_back_by_the_mode_of_an_earlier_connection(make_hub, h3c_sample_payload):
+    hub = make_hub({"command": "push_status", **h3c_sample_payload})
+    hub.link.drop()
+    assert hub.api.get("/api/printers/lab/state").json()["printer"]["control_mode"] == "offline"
+    hub.wait_for_link(count=2)
+    hub.link.report(DELTA)
+    assert hub.command("home").status_code == 503
+    assert hub.command("stop").status_code == 200
+    assert len(hub.link.commands) == 1
+
+
 def test_firmware_without_capability_bits_is_writable_after_a_full_report(make_hub, full_report):
     full_report.pop("fun")
     hub = make_hub(full_report)

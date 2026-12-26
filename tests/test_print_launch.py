@@ -25,6 +25,7 @@ def studio_root(tmp_path: Path) -> Path:
     _write_3mf(print_dir / "demo-sliced.3mf", (1, 2))
     _write_3mf(print_dir / "demo-black-drawers.3mf", ())
     (print_dir / "broken.3mf").write_bytes(b"not a zip")
+    _write_3mf(root / "print" / "outside.3mf", (1,))
     (print_dir / "h3c-print-plan.json").write_text(json.dumps({"production": {"sliced_plates": []}}))
     return root
 
@@ -56,6 +57,7 @@ def test_sliced_plate_is_uploaded_and_started(make_hub, full_report, studio_root
         ({"variant_id": "demo-slcied"}, 404, "demo-slcied"),
         ({"product_id": "nope"}, 404, "nope"),
         ({"product_id": "../products/demo"}, 404, "../products/demo"),
+        ({"product_id": "..", "variant_id": "outside"}, 404, "outside"),
         ({"plate_index": 7}, 400, "plate 7"),
         ({"variant_id": "demo-black-drawers"}, 400, "not sliced"),
         ({"variant_id": "broken"}, 400, "broken.3mf"),

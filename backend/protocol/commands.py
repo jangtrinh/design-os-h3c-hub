@@ -77,7 +77,7 @@ def _drying_hazard(tray: dict[str, Any]) -> str | None:
     sub_brand = str(tray.get("sub_brand") or "")
     filament_id = str(tray.get("tray_info_idx") or "").upper()
     typed_in = "" if tray.get("rfid_present") else str(tray.get("manual_material") or "")
-    if ftype.startswith("PLA") or "PLA" in sub_brand.upper():
+    if "PLA" in ftype or "PLA" in sub_brand.upper():
         return sub_brand or ftype
     if "PLA" in typed_in.upper():
         return typed_in
@@ -129,7 +129,7 @@ def validate_drying_safety(
         )
 
     spools = [(t.get("ui_slot"), t) for t in unit["trays"]]
-    if unit.get("zones"):
+    if unit.get("model") == "AMS 3H":
         typed_in = {ui_slot: t.get("manual_material") for ui_slot, t in spools}
         for t in (snapshot.get("ams") or {}).get("virtual_slots") or []:
             if t.get("slot_id") in WIDE_SPOOL_IDS:

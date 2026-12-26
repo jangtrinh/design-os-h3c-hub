@@ -140,3 +140,18 @@ def test_misspelled_query_does_not_delete_a_file(make_hub, full_report, monkeypa
 def test_other_requests_refuse_unknown_fields_too(make_hub, full_report, method, path, body):
     hub = make_hub(full_report)
     assert hub.api.request(method, path, json=body).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("POST", "/api/printers", {"name": "New", "ip": "192.0.2.60"}),
+        ("POST", "/api/onboarding/test-connection", {"ip": "192.0.2.60"}),
+        ("PUT", "/api/printers/lab/spools/manual", {"ui_slot": 1, "remain_g": 100}),
+        ("POST", "/api/printers/lab/refresh", None),
+    ],
+)
+def test_other_requests_refuse_an_unknown_query(make_hub, full_report, method, path, body):
+    hub = make_hub(full_report)
+    response = hub.api.request(method, path, params={"dry_run": "true"}, json=body)
+    assert response.status_code == 400 and "dry_run" in response.json()["detail"]

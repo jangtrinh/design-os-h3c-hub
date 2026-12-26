@@ -23,6 +23,7 @@ from backend.protocol.constants import (
 from backend.protocol.hms_decoder import HMSDecoder
 
 
+CONTROL_MODE_FIELDS = ("fun", "flag3")
 # Lists whose entries a partial report updates one by one, with the field that identifies an entry.
 # Every other list (alerts, lights, skipped objects) arrives complete and replaces the old one.
 _KEYED_LISTS = {"ams": "id", "tray": "id", "zone_info": "zone_id", "vir_slot": "id"}
@@ -33,13 +34,19 @@ def is_full_report(print_payload: dict[str, Any]) -> bool:
     return print_payload.get("command") == "push_status" and not print_payload.get("msg")
 
 
+def _still_identified(slot: dict[str, Any]) -> bool:
+    """Bit 0 of the state is "spool in slot", bit 1 "its filament data is known"; the old enum's 3 means loaded."""
+    state = _to_int(slot.get("state"))
+    return state is not None and state & 0b11 == 0b11
+
+
 def _merge_keyed_list(name: str, base: list[Any], delta: list[Any], id_field: str) -> list[Any]:
     out = {str(item.get(id_field)): item for item in base if isinstance(item, dict)}
     for item in delta:
         if not isinstance(item, dict):
             continue
         key = str(item.get(id_field))
-        emptied = name in {"tray", "vir_slot"} and item.keys() <= {"id", "state"}
+        emptied = name in {"tray", "vir_slot"} and item.keys() <= {"id", "state"} and not _still_identified(item)
         out[key] = copy.deepcopy(item) if emptied or key not in out else _merge_dict(out[key], item, partial=True)
     return list(out.values())
 

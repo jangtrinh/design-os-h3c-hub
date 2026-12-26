@@ -62,6 +62,30 @@ def test_emptied_slot_stops_blocking(make_hub, full_report):
     assert _dry(hub, zone_id=0).status_code == 200
 
 
+@pytest.mark.parametrize("state", [3, 11, 15])
+def test_state_change_of_a_loaded_spool_keeps_what_is_known_about_it(make_hub, full_report, state):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT, tag_uid="A1B2C3D4E5F60708"))
+    hub.store.set_manual_spool("lab", "32", DRYER_SLOT + 1, remain_g=500, material="PETG")
+    hub.link.report({
+        "command": "push_status", "msg": 1, "ams": {"ams": [{"id": "32", "tray": [{"id": "5", "state": state}]}]},
+    })
+    _assert_blocked(hub, _dry(hub, zone_id=0))
+
+
+@pytest.mark.parametrize("zone_info", [None, []])
+def test_wide_spool_counts_when_the_rack_reports_no_zones(make_hub, full_report, zone_info):
+    unit = full_report["ams"]["ams"][0]
+    unit["zone_info"] = zone_info
+    unit["tray"][DRYER_SLOT] = {"id": str(DRYER_SLOT), "state": 8}
+    full_report["vir_slot"] = [{"id": str(255 - DRYER_SLOT), "tray_type": "PLA", "state": 257}]
+    _assert_blocked(hub := make_hub(full_report), _dry(hub))
+
+
+def test_support_material_for_pla_counts_as_pla(make_hub, full_report):
+    hub = make_hub(_put_pla(full_report, DRYER_SLOT, tray_type="Support for PLA", tray_sub_brands="", tray_info_idx=""))
+    _assert_blocked(hub, _dry(hub, zone_id=0))
+
+
 def test_cleared_alerts_and_removed_units_do_not_linger(make_hub, full_report):
     full_report["hms"] = [{"attr": 0x07000100, "code": 0x00020001}]
     hub = make_hub(full_report)

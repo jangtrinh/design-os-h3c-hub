@@ -279,7 +279,7 @@ class StudioBridge:
     def find_printable_file(self, product_id: str, variant_id: str, plate_index: int) -> Path:
         """Return the exact 3MF to print. Unlike get_plates, never falls back to another variant."""
         variants: list[dict[str, Any]] = []
-        if product_id and Path(product_id).name == product_id:
+        if product_id not in {"", ".", ".."} and Path(product_id).name == product_id:
             variants = self._inspect_3mf_variants(self.root / "products" / product_id)
         variant = next((v for v in variants if v["id"] == variant_id), None)
         if variant is None:

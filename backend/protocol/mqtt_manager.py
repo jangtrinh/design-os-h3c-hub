@@ -14,7 +14,12 @@ import paho.mqtt.client as mqtt
 from backend.config import MQTT_PORT, resolve_printer_credentials
 from backend.protocol.commands import SafetyInterlockError, build_command_payloads, check_send_allowed
 from backend.protocol.hms_decoder import HMSDecoder
-from backend.protocol.parser import deep_merge_print_state, is_full_report, parse_printer_snapshot
+from backend.protocol.parser import (
+    CONTROL_MODE_FIELDS,
+    deep_merge_print_state,
+    is_full_report,
+    parse_printer_snapshot,
+)
 from backend.storage import HubStorage
 
 
@@ -63,6 +68,8 @@ class PrinterWorker:
         with self._lock:
             self.connected = up
             self.state_complete = False
+            # Someone may switch cloud mode on or off while the link is down.
+            self.raw_print = {k: v for k, v in self.raw_print.items() if k not in CONTROL_MODE_FIELDS}
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
